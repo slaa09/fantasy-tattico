@@ -1,0 +1,16 @@
+{
+  "name": "R + Claude Code",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
+  "features": {
+    "ghcr.io/rocker-org/devcontainer-features/r-rig:1": {
+      "version": "release",
+      "vscodeRSupport": "full"
+    }
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": ["REditorSupport.r"]
+    }
+  },
+  "postCreateCommand": "curl -fsSL https://claude.ai/install.sh | bash"
+}
