@@ -1,65 +1,53 @@
 # =====================================================================
-# 02_join.R — složení stažených dat do jedné čisté databáze.
+# 02_join.R — složení stažených dat do jedné čisté databáze (Tattico).
 # Žádné modelování, žádné váhy, žádné projekce.
 #
-# Vstup:  data/*.rds  (z 01_stahovani.R)
+# Vstup:  data/*.rds  (z 01_stahovani.R a 04_update.R)
 # Výstup: data/db_*.rds
 #
-# CO PROTI SERII A ZMIZELO A PROČ:
-#   - pětivrstvé párování jmen, fuzzy join, kolize klíčů, oprava mojibake
-#     -> hráč se joinuje přes `code`, což je celočíselné ID stabilní
-#        napříč sezonami. Nula fuzzy logiky.
-#   - mapy kanonických názvů týmů (openfootball / Tattico / API / fd)
-#     -> jediný zdroj, joinuje se přes team `code`.
-#   - ruční rekonstrukce bodů z událostí
-#     -> FPL publikuje `total_points`; my body jen ROZKLÁDÁME na složky
-#        a proti publikovanému součtu se KONTROLUJEME (viz sekce 4).
+# Klíč hráče je ID Tattica (`id`). Historie 25/26 z API-Football má
+# vlastní ID (`api_id`); most mezi nimi je data/mapa_hracu.rds, kterou
+# vyrábí 04_update.R párováním podle jména a klubu. Hráči z historie,
+# kteří v Tatticu nejsou (odešli z ligy), zůstávají s id = NA.
+# Týmy se všude značí zkratkou Tattica (INT, MIL, …).
 # =====================================================================
 
-library(dplyr); library(tidyr); library(purrr); library(tibble); library(stringr)
+suppressPackageStartupMessages({
+  library(dplyr); library(tidyr); library(purrr); library(tibble); library(stringr)
+})
 
-`%||%` <- function(a, b) if (is.null(a)) b else a
-
+hraci       <- readRDS("data/hraci.rds")
+zive        <- readRDS("data/zive.rds")
+program     <- readRDS("data/program.rds")
+kluby       <- readRDS("data/kluby.rds")
 hist_kola   <- readRDS("data/hist_kola.rds")
 hist_hraci  <- readRDS("data/hist_hraci.rds")
 hist_tymy   <- readRDS("data/hist_tymy.rds")
 hist_zapasy <- readRDS("data/hist_zapasy.rds")
-boot        <- readRDS("data/boot.rds")
-program     <- readRDS("data/program.rds")
-zive        <- readRDS("data/zive.rds")
-
-POZICE <- c(`1` = "GK", `2` = "DEF", `3` = "MID", `4` = "FWD")
+mapa        <- if (file.exists("data/mapa_hracu.rds")) readRDS("data/mapa_hracu.rds") else
+                 tibble(id = integer(), api_id = integer())
 
 # =====================================================================
-# 0) TÝMY — jeden registr, klíč je `code` (stabilní napříč sezonami)
+# 0) TÝMY
 # =====================================================================
-# `id` se každou sezonu přečísluje podle abecedy, takže loňské a letošní
-# id téhož klubu se liší. Kanonickým názvem je letošní short_name;
-# u sestupujících (letos nejsou) se použije loňský.
 db_tymy <- full_join(
-  hist_tymy |> transmute(code, id_hist = id, nazev_hist = short_name),
-  boot$teams |> transmute(code, id_akt = id, nazev_akt = short_name),
-  by = "code"
+  kluby |> transmute(kod, nazev, v_lize_letos = TRUE),
+  hist_tymy |> transmute(kod, nazev_api = api_nazev, v_lize_loni = TRUE),
+  by = "kod"
 ) |>
-  mutate(nazev = coalesce(nazev_akt, nazev_hist),
-         v_lize_letos = !is.na(id_akt),
-         v_lize_loni  = !is.na(id_hist)) |>
-  select(code, nazev, id_hist, id_akt, v_lize_loni, v_lize_letos)
+  mutate(nazev = coalesce(nazev, nazev_api),
+         v_lize_letos = coalesce(v_lize_letos, FALSE),
+         v_lize_loni  = coalesce(v_lize_loni, FALSE))
 
-stopifnot(sum(db_tymy$v_lize_letos) == 20, sum(db_tymy$v_lize_loni) == 20,
-          !anyDuplicated(db_tymy$nazev))
-
-tym_hist <- setNames(db_tymy$nazev, db_tymy$id_hist)
-tym_akt  <- setNames(db_tymy$nazev, db_tymy$id_akt)
+stopifnot(sum(db_tymy$v_lize_letos) == 20, sum(db_tymy$v_lize_loni) == 20)
 
 # --- dědění: nováček dostane koeficienty sestupujícího ---------------
-# Sady se odvodí automaticky, PÁROVÁNÍ je ale arbitrární — nemáme
-# informaci, kterému sestupujícímu je který nováček podobný.
+# PÁROVÁNÍ je arbitrární — nemáme informaci, kterému sestupujícímu je
+# který nováček podobný. (app.R to řeší průměrem všech sestupujících.)
 # >>> PROJDI OČIMA a případně přepiš ručně. <<<
-novacci     <- db_tymy |> filter(!v_lize_loni)  |> pull(nazev) |> sort()
-sestupujici <- db_tymy |> filter(!v_lize_letos) |> pull(nazev) |> sort()
+novacci     <- db_tymy |> filter(!v_lize_loni)  |> pull(kod) |> sort()
+sestupujici <- db_tymy |> filter(!v_lize_letos) |> pull(kod) |> sort()
 stopifnot(length(novacci) == length(sestupujici))
-
 db_dedeni <- tibble(tym_novy = novacci, tym_stary = sestupujici)
 message("Dědění koeficientů (ARBITRÁRNÍ PÁROVÁNÍ, zkontroluj):")
 print(db_dedeni)
@@ -67,208 +55,119 @@ print(db_dedeni)
 # =====================================================================
 # 1) db_vysledky — odehrané zápasy (vstup pro Poissonův model)
 # =====================================================================
-# Loňská sezona kompletní + letošní dohraná kola. Poisson tak plynule
-# přechází z loňska na letošek, váhy podle stáří zápasu to zařídí samy.
-vysledky_hist <- hist_zapasy |>
-  transmute(match_date = as.Date(substr(kickoff_time, 1, 10)),
-            home = unname(tym_hist[as.character(team_h)]),
-            away = unname(tym_hist[as.character(team_a)]),
-            home_goals = team_h_score, away_goals = team_a_score)
-
-vysledky_akt <- program |>
-  filter(finished) |>
-  transmute(match_date = as.Date(substr(kickoff_time, 1, 10)),
-            home = unname(tym_akt[as.character(team_h)]),
-            away = unname(tym_akt[as.character(team_a)]),
-            home_goals = team_h_score, away_goals = team_a_score)
-
-db_vysledky <- bind_rows(vysledky_hist, vysledky_akt) |>
+db_vysledky <- bind_rows(
+  hist_zapasy |> transmute(sezona = "hist", match_date, home, away, home_goals, away_goals),
+  program |> filter(finished) |>
+    transmute(sezona = "akt", match_date = as.Date(vykop, tz = "Europe/Rome"),
+              home = home_kod, away = away_kod, home_goals, away_goals)
+) |>
   filter(!is.na(home_goals), !is.na(away_goals))
-
 stopifnot(nrow(db_vysledky) >= 380, !any(is.na(db_vysledky$home)))
 
 # =====================================================================
 # 2) db_program — rozpis 26/27
 # =====================================================================
 db_program <- program |>
-  filter(!is.na(event)) |>
-  transmute(kolo = event,
-            match_date = as.Date(substr(kickoff_time, 1, 10)),
-            home = unname(tym_akt[as.character(team_h)]),
-            away = unname(tym_akt[as.character(team_a)]),
-            dohrano = finished)
-
-stopifnot(!any(is.na(db_program$home)), !any(is.na(db_program$away)))
-
-odlozene <- sum(is.na(program$event))
-if (odlozene > 0) message("Zápasů bez přiřazeného kola (odložené): ", odlozene)
+  transmute(kolo, match_date = as.Date(vykop, tz = "Europe/Rome"), vykop,
+            home = home_kod, away = away_kod, dohrano = finished)
 
 # =====================================================================
-# 3) BODOVACÍ PRAVIDLA FPL
+# 3) BODOVACÍ PRAVIDLA TATTICA (stejná jako app.R / 04_update.R)
 # =====================================================================
-# OVĚŘENO: tento rozklad sedí na 29 757 / 29 757 řádků sezony 25/26
-# (residuum total_points - součet složek == 0 pro každý řádek).
-# Pokud FPL pro 26/27 něco změnilo, kontrola v sekci 4 to okamžitě
-# ukáže jako nenulové residuum.
-BODY_GOL     <- c(GK = 6, DEF = 6, MID = 5, FWD = 4)
-BODY_CISTE_K <- c(GK = 4, DEF = 4, MID = 1, FWD = 0)
-PRAH_DEFCON  <- c(GK = Inf, DEF = 10, MID = 12, FWD = 12)  # akcí na +2 body
+BODY_GOL     <- c(GK = 8, DEF = 6, MID = 5, FWD = 4)
+BODY_CISTE_K <- c(GK = 5, DEF = 5, MID = 1, FWD = 0)
 
-rozloz_body <- function(d) {
-  sl <- function(x) if (x %in% names(d)) coalesce(d[[x]], 0) else rep(0, nrow(d))
-  poz <- d$pozice
-  minuty <- sl("minutes")
-
-  d |> mutate(
-    b_nastup      = case_when(minuty >= 60 ~ 2, minuty > 0 ~ 1, TRUE ~ 0),
-    b_goly        = sl("goals_scored") * unname(BODY_GOL[poz]),
-    b_asistence   = sl("assists") * 3,
-    b_ciste_konto = sl("clean_sheets") * unname(BODY_CISTE_K[poz]),
-    b_obdrzene    = if_else(poz %in% c("GK", "DEF"),
-                            -(sl("goals_conceded") %/% 2), 0),
-    b_zakroky     = if_else(poz == "GK", sl("saves") %/% 3, 0),
-    b_penalty     = -2 * sl("penalties_missed") + 5 * sl("penalties_saved"),
-    b_karty       = -1 * sl("yellow_cards") - 3 * sl("red_cards"),
-    b_vlastni     = -2 * sl("own_goals"),
-    b_defcon      = if_else(sl("defensive_contribution") >= unname(PRAH_DEFCON[poz]), 2, 0),
-    b_bonus       = sl("bonus"),
-    body_slozky   = b_nastup + b_goly + b_asistence + b_ciste_konto +
-                    b_obdrzene + b_zakroky + b_penalty + b_karty +
-                    b_vlastni + b_defcon + b_bonus
-  )
-}
+rozloz_body <- function(d) d |> mutate(
+  b_nastup      = 2 * started + 1 * subbed_on,
+  b_goly        = goals * unname(BODY_GOL[pozice]),
+  b_asistence   = 3 * assists,
+  b_ciste_konto = clean_sheets * unname(BODY_CISTE_K[pozice]),
+  b_vyhra       = victories,
+  b_karty       = -if_else(red_cards > 0, 0L, yellow_cards) - 3 * red_cards,
+  b_penalty     = -3 * missed_penalties,
+  b_chytane     = 5 * saved_penalties,
+  body_slozky   = b_nastup + b_goly + b_asistence + b_ciste_konto + b_vyhra +
+                  b_karty + b_penalty + b_chytane
+)
 
 # =====================================================================
-# 4) db_hraci_kola — hráč × kolo se složkami bodů
+# 4) db_hraci_kola — hráč × ZÁPAS se složkami bodů
 # =====================================================================
-# Cílová granularita je KOLO (živý endpoint FPL jinou nedává).
-#
-# ALE: rozklad se u historie počítá na úrovni ZÁPASU a teprve pak se
-# SČÍTAJÍ BODY, ne statistiky. Ve dvojkole má hráč 2×90 minut, což je
-# 2+2 = 4 body za nástup; kdyby se sečetly minuty na 180 a teprve pak
-# se aplikovala pravidla, vyšly by 2 body. Totéž u prahu defenzivního
-# příspěvku (2×8 akcí NENÍ prémie, sečtených 16 by ji falešně spustilo).
-# Týká se to ~1,4 % řádků, ale je to systematická chyba u nejlepších
-# hráčů v dvojkolech, tedy přesně tam, kde na tom záleží.
-#
-# Letošní data z /event/{gw}/live/ zápasovou granularitu nemají, takže
-# u nich tahle chyba ve dvojkolech zůstává — sloupec `zapasu` ji označí.
-
-STATY <- c("minutes", "goals_scored", "assists", "clean_sheets",
-           "goals_conceded", "saves", "penalties_missed", "penalties_saved",
-           "yellow_cards", "red_cards", "own_goals", "bonus", "bps",
-           "defensive_contribution", "tackles", "recoveries",
-           "clearances_blocks_interceptions", "expected_goals",
-           "expected_assists", "starts", "total_points")
-
-SLOZKY <- c("b_nastup", "b_goly", "b_asistence", "b_ciste_konto", "b_obdrzene",
-            "b_zakroky", "b_penalty", "b_karty", "b_vlastni", "b_defcon",
-            "b_bonus", "body_slozky")
-
+# Obě sezony jsou po zápasech (ne po kolech), takže prahy (45 minut pro
+# čisté konto) platí správně i ve dvojkolech.
+# Historie se rozkládá s LETOŠNÍ pozicí Tattica, kde je hráč spárovaný —
+# podle ní se boduje (gól obránce 6, záložníka 5 …).
 hist_slozky <- hist_kola |>
-  select(element, GW, pozice = position, value, any_of(STATY)) |>
-  filter(pozice %in% names(BODY_GOL)) |>
-  rozloz_body() |>                                    # <- na úrovni ZÁPASU
-  group_by(element, GW) |>
-  summarise(zapasu = n(), pozice = first(pozice),
-            cena_tehdy = first(value) / 10,
-            across(any_of(c(STATY, SLOZKY)), ~ sum(.x, na.rm = TRUE)),
-            .groups = "drop") |>
-  mutate(sezona = "hist") |>
-  left_join(hist_hraci |> select(element = id, code), by = "element")
+  left_join(mapa |> select(api_id, id), by = "api_id") |>
+  left_join(hraci |> select(id, pozice_t = pozice), by = "id") |>
+  mutate(pozice = coalesce(pozice_t, pozice), sezona = "hist",
+         datum = match_date, GW = kolo) |>
+  select(-pozice_t) |>
+  rozloz_body()
 
-stopifnot(!any(is.na(hist_slozky$code)))
+akt_slozky <- zive |>
+  select(-datum) |>                      # text "28 Nov" bez roku; datum se vezme z rozpisu
+  inner_join(hraci |> select(id, pozice, tym), by = "id") |>
+  left_join(program |> transmute(GW = kolo, tym_h = home_kod, tym_a = away_kod,
+                                 datum = as.Date(vykop, tz = "Europe/Rome")) |>
+              pivot_longer(c(tym_h, tym_a), values_to = "tym") |> select(-name) |>
+              distinct(GW, tym, .keep_all = TRUE),
+            by = c("GW", "tym")) |>
+  # hráč, který v sezoně přestoupil, má starší zápasy za jiný klub ->
+  # datum z rozpisu nenajde; vezme se medián data kola
+  left_join(program |> group_by(GW = kolo) |>
+              summarise(datum_kola = median(as.Date(vykop, tz = "Europe/Rome")), .groups = "drop"),
+            by = "GW") |>
+  mutate(datum = coalesce(datum, datum_kola), sezona = "akt") |>
+  select(-datum_kola) |>
+  rozloz_body()
 
-akt_slozky <- if (nrow(zive) > 0) {
-  zive |>
-    left_join(boot$elements |> transmute(element = id, code,
-                                         pozice = unname(POZICE[as.character(element_type)])),
-              by = "element") |>
-    filter(pozice %in% names(BODY_GOL)) |>
-    # FPL API vrací xG/xA jako text ("0.45"), archiv jako číslo.
-    mutate(across(any_of(c("expected_goals", "expected_assists")), as.numeric)) |>
-    mutate(zapasu = 1L, sezona = "akt", cena_tehdy = NA_real_) |>
-    select(element, code, GW, pozice, zapasu, cena_tehdy, sezona, any_of(STATY)) |>
-    rozloz_body()                                     # <- na úrovni KOLA
-} else tibble()
+stopifnot(!any(is.na(akt_slozky$datum)))
 
-db_hraci_kola <- bind_rows(hist_slozky, akt_slozky)
+db_hraci_kola <- bind_rows(hist_slozky, akt_slozky) |>
+  select(sezona, id, api_id, GW, datum, tym, pozice, played, started, subbed_on,
+         minutes, goals, assists, clean_sheets, yellow_cards, red_cards, victories,
+         missed_penalties, saved_penalties, any_of(c("xg", "xa")), points,
+         starts_with("b_"), body_slozky)
 
-# --- KONTROLA rozkladu proti publikovaným bodům ---------------------
-# Teď musí sedět VŠECHNY řádky včetně dvojkol, protože se sčítaly body,
-# ne statistiky. Nenulové residuum = FPL změnilo pravidla.
-kontrola <- db_hraci_kola |> mutate(residuum = total_points - body_slozky)
+# --- KONTROLA rozkladu proti publikovaným bodům (jen letošek; loňské
+#     body jsme sami spočítali z týchž pravidel, kontrola by nic neřekla)
+kontrola <- db_hraci_kola |> filter(sezona == "akt") |> mutate(residuum = points - body_slozky)
 nesedi   <- kontrola |> filter(residuum != 0)
-
-message("Kontrola rozkladu bodů: ", nrow(kontrola) - nrow(nesedi), " / ",
+message("Kontrola rozkladu bodů (letošek): ", nrow(kontrola) - nrow(nesedi), " / ",
         nrow(kontrola), " řádků sedí přesně")
 if (nrow(nesedi) > 0) {
-  warning("Rozklad bodů nesedí u ", nrow(nesedi), " řádků — pravidla FPL se ",
-          "pravděpodobně změnila. Zkontroluj objekt `nesedi`.")
-  print(nesedi |> count(sezona, pozice, zapasu, residuum) |> arrange(desc(n)) |> head(15))
+  warning("Rozklad bodů nesedí u ", nrow(nesedi), " řádků — Tattico pravděpodobně ",
+          "změnilo pravidla. Zkontroluj objekt `nesedi`.")
+  print(nesedi |> count(pozice, residuum) |> arrange(desc(n)) |> head(15))
 }
 
-# --- datum kola (pro exponenciální váhy podle STÁŘÍ, ne čísla kola) --
-# Loňská a letošní kola musí mít různá data, jinak by váhy míchaly
-# sezony dohromady.
-datum_kola <- bind_rows(
-  hist_zapasy |> transmute(sezona = "hist", GW = event,
-                           datum = as.Date(substr(kickoff_time, 1, 10))),
-  program |> filter(!is.na(event)) |>
-    transmute(sezona = "akt", GW = event,
-              datum = as.Date(substr(kickoff_time, 1, 10)))
-) |>
-  group_by(sezona, GW) |> summarise(datum = median(datum), .groups = "drop")
-
-db_hraci_kola <- db_hraci_kola |> left_join(datum_kola, by = c("sezona", "GW"))
-stopifnot(!any(is.na(db_hraci_kola$datum)))
-
 # =====================================================================
-# 5) db_hraci — kartotéka pro sezonu 26/27, jeden řádek na hráče
+# 5) db_hraci — kartotéka 26/27, jeden řádek na hráče
 # =====================================================================
-# status: a=k dispozici, d=nejistý, i=zraněný, s=stop, u/n=mimo kádr.
-# chance_of_playing_next_round je NA, když FPL nehlásí problém -> 100 %.
-# Místo tvrdého vyloučení zraněných (Serie A) tady necháváme
-# PRAVDĚPODOBNOST a 03 s ní násobí projekci. Zraněný hráč tak nezmizí,
-# jen se propadne v žebříčku.
-db_hraci <- boot$elements |>
-  transmute(
-    code, element = id, hrac = web_name,
-    jmeno_plne = paste(first_name, second_name),
-    pozice = unname(POZICE[as.character(element_type)]),
-    tym    = unname(tym_akt[as.character(team)]),
-    tym_code = team_code,
-    cena   = now_cost / 10,
-    status,
-    p_hraje = case_when(
-      !is.na(chance_of_playing_next_round) ~ chance_of_playing_next_round / 100,
-      status == "a" ~ 1, TRUE ~ 0),
-    vlastni_pct = as.numeric(selected_by_percent)
-  ) |>
-  filter(!is.na(pozice)) |>          # odfiltruje případný element_type 5 (manažer)
-  left_join(hist_hraci |> select(code, tym_code_loni = team_code,
-                                 pozice_loni_id = element_type),
-            by = "code") |>
-  left_join(db_hraci_kola |> filter(sezona == "hist") |>
-              group_by(code) |>
-              summarise(kol_v_historii = n(),
-                        minut_loni = sum(minutes), .groups = "drop"),
-            by = "code") |>
-  left_join(db_tymy |> select(tym_code_loni = code, tym_loni = nazev),
-            by = "tym_code_loni") |>
+P_STATUS <- c(fit = 1, suspension_risk = 1, injured = 0, suspended = 0)
+
+db_hraci <- hraci |>
+  filter(!is.na(tym)) |>
+  transmute(id, hrac = jmeno, tym, pozice, cena, cena_start, status = zdravi,
+            p_hraje = coalesce(unname(P_STATUS[zdravi]), 1),
+            zprava = zdravi_detail, vlastni_pct = vlastnictvi, body_celkem) |>
+  left_join(mapa |> select(id, api_id), by = "id") |>
+  left_join(hist_hraci |> select(api_id, tym_loni = tym, pozice_loni = pozice), by = "api_id") |>
+  left_join(db_hraci_kola |> filter(sezona == "hist", !is.na(id)) |>
+              group_by(id) |>
+              summarise(zapasu_v_historii = sum(played), minut_loni = sum(minutes),
+                        body_loni = sum(points), .groups = "drop"),
+            by = "id") |>
   mutate(
-    kol_v_historii = coalesce(kol_v_historii, 0L),
-    minut_loni     = coalesce(minut_loni, 0),
-    ma_historii    = kol_v_historii > 0,
+    zapasu_v_historii = coalesce(zapasu_v_historii, 0L),
+    minut_loni     = coalesce(minut_loni, 0L),
+    ma_historii    = !is.na(api_id),
     prestoupil     = ma_historii & !is.na(tym_loni) & tym_loni != tym,
-    zmenil_pozici  = ma_historii & !is.na(pozice_loni_id) &
-                     unname(POZICE[as.character(pozice_loni_id)]) != pozice
-  ) |>
-  select(code, element, hrac, jmeno_plne, tym, tym_loni, pozice, cena,
-         status, p_hraje, vlastni_pct, kol_v_historii, minut_loni,
-         ma_historii, prestoupil, zmenil_pozici)
+    zmenil_pozici  = ma_historii & !is.na(pozice_loni) & pozice_loni != pozice
+  )
 
-stopifnot(!anyDuplicated(db_hraci$code), !any(is.na(db_hraci$tym)))
+stopifnot(!anyDuplicated(db_hraci$id))
 
 # =====================================================================
 # Uložení + diagnostika
@@ -282,11 +181,11 @@ walk2(
 message("\n--- DIAGNOSTIKA ---")
 message("hráčů v kádru 26/27        : ", nrow(db_hraci))
 message("  s historií 25/26         : ", sum(db_hraci$ma_historii))
-message("  bez historie (nováčci)   : ", sum(!db_hraci$ma_historii))
+message("  bez historie             : ", sum(!db_hraci$ma_historii))
 message("  přestoupilo v rámci ligy : ", sum(db_hraci$prestoupil))
-message("  změnilo pozici           : ", sum(db_hraci$zmenil_pozici),
-        "   <- FPL pozice ovlivňuje body za gól i čisté konto")
-message("  zraněných / nejistých    : ", sum(db_hraci$p_hraje < 1))
-message("řádků hráč × kolo          : ", nrow(db_hraci_kola))
+message("  jiná pozice než loni     : ", sum(db_hraci$zmenil_pozici),
+        "   <- pozice Tattica vs. API-Football, ovlivňuje body za gól")
+message("  zraněných / s trestem    : ", sum(db_hraci$p_hraje < 1))
+message("řádků hráč × zápas         : ", nrow(db_hraci_kola))
 message("odehraných zápasů celkem   : ", nrow(db_vysledky))
 message("\n>>> PROJDI OČIMA: db_dedeni (párování nováčků je arbitrární)")

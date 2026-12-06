@@ -1,5 +1,5 @@
 # =====================================================================
-# 05_export_web.R — export modelu pro statickou stránku na GitHub Pages.
+# 05_export_web.R — export modelu (Tattico) pro statickou stránku na GitHub Pages.
 #
 # Spouštěj z adresáře data/ (stejně jako 04_update.R), po něm:
 #   cd data && Rscript ../scripty/04_update.R && Rscript ../scripty/05_export_web.R
@@ -40,7 +40,7 @@ D   <- priprav(RAW)
 iso <- function(t) if (length(t) == 0 || is.na(t)) NA_character_ else
   format(as.POSIXct(t), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
 
-tymy_nazvy <- RAW$boot$teams |> transmute(tym = short_name, nazev = name)
+tymy_nazvy <- RAW$kluby |> transmute(tym = kod, nazev)
 
 # app.R značí soupeře česky (D = doma, V = venku); web je anglicky.
 D$pool$souper_n        <- str_replace_all(D$pool$souper_n,        c(" \\(D\\)" = " (H)", " \\(V\\)" = " (A)"))
@@ -51,6 +51,7 @@ hraci <- D$pool |>
     id = element, code, name = hrac, full = jmeno, team = tym, pos = pozice,
     price = cena, proj_n = round(proj_n, 3), proj_h = round(proj_h, 3),
     mins = round(e_minuty), status, p_play = round(p_hraje, 2),
+    p_play_h = round(p_hraje_h, 2),
     news = zprava, opp = souper_n, sel = vlastni_pct,
     pts = coalesce(body_letos, 0L), avail = !nedostupny
   ) |>
@@ -65,7 +66,9 @@ tymy <- D$tym_metriky |>
   left_join(tymy_nazvy, by = "tym") |>
   transmute(team = tym, name = nazev, opp = souper_n, games_n = zapasu_n,
             xgf_n = round(xgf_n, 2), xga_n = round(xga_n, 2), cs_n = round(pck_n, 3),
-            xgf_h = round(xgf_h, 2), xga_h = round(xga_h, 2), cs_h = round(pck_h, 3)) |>
+            win_n = round(pvy_n, 3),
+            xgf_h = round(xgf_h, 2), xga_h = round(xga_h, 2), cs_h = round(pck_h, 3),
+            win_h = round(pvy_h, 3)) |>
   arrange(desc(xgf_n - xga_n))
 
 out <- list(
@@ -83,6 +86,9 @@ out <- list(
     hit         = PAR$cena_hitu,
     max_club    = PAR$max_z_klubu,
     max_cand    = PAR$max_kandidatu,
+    budget      = PAR$rozpocet,
+    squad       = as.list(PAR$kadr),
+    formations  = unname(split(as.matrix(FORMACE), seq_len(nrow(FORMACE)))),
     warnings    = as.list(D$zpravy)
   ),
   players  = hraci,

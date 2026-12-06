@@ -1,5 +1,5 @@
 # =====================================================================
-# 03_model.R — modelová část (Fantasy Premier League).
+# 03_model.R — modelová část (Tattico Fantasy Serie A).
 #   A) Poissonův model síly týmů + projekce nadcházejících kol
 #   B) Vážená projekce bodů hráčů po složkách
 #   C) Optimalizace kádru (15 hráčů, £100.0m) a sestavy + kapitána
@@ -7,14 +7,20 @@
 # Vstup:  data/db_*.rds  (z 02_join.R)
 # Výstup: vystup/*.csv + objekty v paměti
 #
-# CO SE PROTI SERII A ZMĚNILO V MODELU:
-#   - přibyly složky bodů: obdržené góly, zákroky, defenzivní příspěvek,
-#     bonusy, vlastní góly; zmizely body za výhru týmu (FPL je nemá)
-#   - obdržené góly se NEBEROU z historie hráče, ale počítají se přímo
-#     z Poissonova rozdělení: E[floor(GC/2)] při lambda = xga
-#   - přibyl KAPITÁN (dvojnásobek bodů), řeší se uvnitř MILP sestavy
+# Zjednodušená, samostatná verze modelu pro práci v R. Appka a web
+# počítají podle app.R (prior s klesající vahou, dědění nováčků
+# průměrem sestupujících, datum návratu zraněných) — tady je prior
+# jen exponenciální rozpad podle stáří zápasu přes obě sezony.
+#
+# BODOVÁNÍ TATTICA v modelu:
+#   - čisté konto a výhra týmu jsou TÝMOVÉ události -> jdou z Poissona
+#     (P(neinkasuje), P(výhra)), od hráče se bere jen, jak často odehraje
+#     >= 45 min (podmínka čistého konta) a jak často nastoupí (výhra)
+#   - start/střídání, góly, asistence, karty, penalty -> z historie hráče
+#   - žádné bonusy, DEFCON, zákroky ani srážky za obdržené góly
+#   - KAPITÁN (dvojnásobek bodů) se řeší uvnitř MILP sestavy
 #   - zranění se nevylučují tvrdě, ale násobí projekci pravděpodobností
-#     nastoupení (p_hraje z FPL statusu)
+#     nastoupení (p_hraje ze zdravotního stavu Tattica)
 # =====================================================================
 
 library(dplyr); library(tidyr); library(purrr); library(tibble); library(stringr)
@@ -42,10 +48,11 @@ PAR <- list(
   elasticita_ck = 1.0,    # jak silně sílu soupeře promítat do čistých kont
   rozpocet      = 100.0,  # £m
   kadr          = c(GK = 2L, DEF = 5L, MID = 5L, FWD = 3L),
-  xi_min        = c(DEF = 3L, MID = 2L, FWD = 1L),  # GK je přesně 1
+  xi_min        = c(DEF = 3L, MID = 3L, FWD = 1L),  # GK je přesně 1
+  xi_max_fwd    = 3L,
   xi_velikost   = 11L,
   max_z_klubu   = 3L,
-  min_kol       = 8L,     # práh historie; pod ním je průměr jen šum
+  min_kol       = 8L,     # práh historie (zápasů); pod ním je průměr jen šum
   min_p_hraje   = 0.0     # 0 = nikoho nevyřazuj, jen mu sniž projekci
 )
 
@@ -76,8 +83,11 @@ poiss <- glm(goals ~ attack_id + defence_id + home,
              family = poisson(), weights = weight, data = goal_frame)
 
 # --- nejbližší kolo a horizont -------------------------------------
+# Tattico zamyká kolo 90 minut před prvním výkopem; "nejbližší" je
+# první kolo, jehož deadline je ještě před námi.
 nejblizsi_kolo <- db_program |>
-  filter(!dohrano) |> slice_min(match_date, n = 1) |> pull(kolo) |> min()
+  group_by(kolo) |> summarise(deadline = min(vykop) - 90 * 60, .groups = "drop") |>
+  filter(deadline > Sys.time()) |> pull(kolo) |> min()
 
 horizont <- db_program |>
   filter(kolo >= nejblizsi_kolo, kolo < nejblizsi_kolo + PAR$horizont)
@@ -116,9 +126,9 @@ tym_prognoza <- fx |>
     xgf   = xg,
     xga   = xg_souper,
     p_ciste_konto = dpois(0, xg_souper),
-    # očekávaná srážka za obdržené góly: -1 bod za každé DVA obdržené.
-    # E[floor(GC/2)] pod Poissonem, ne floor(E[GC]/2) — Jensen.
-    e_srazka_gc = map_dbl(xg_souper, ~ sum((0:15 %/% 2) * dpois(0:15, .x)))
+    # P(výhra) ze dvou nezávislých Poissonů
+    p_vyhra = map2_dbl(xg, xg_souper, function(a, b) {
+      m <- outer(dpois(0:12, a), dpois(0:12, b)); sum(m[lower.tri(m)]) })
   ) |>
   arrange(tym, kolo)
 
@@ -137,7 +147,7 @@ tym_metriky <- tym_prognoza |>
     xgf_h  = weighted.mean(xgf, vaha_kolo),
     xga_h  = weighted.mean(xga, vaha_kolo),
     pck_h  = weighted.mean(p_ciste_konto, vaha_kolo),
-    egc_h  = weighted.mean(e_srazka_gc, vaha_kolo),
+    pvy_h  = weighted.mean(p_vyhra, vaha_kolo),
     .groups = "drop"
   ) |>
   left_join(
@@ -146,7 +156,7 @@ tym_metriky <- tym_prognoza |>
       summarise(zapasu_n = n(),
                 souper_n = paste(souper, collapse = "+"),
                 xgf_n = mean(xgf), xga_n = mean(xga),
-                pck_n = mean(p_ciste_konto), egc_n = mean(e_srazka_gc),
+                pck_n = mean(p_ciste_konto), pvy_n = mean(p_vyhra),
                 .groups = "drop"),
     by = "tym"
   ) |>
@@ -158,62 +168,60 @@ stopifnot(nrow(tym_metriky) == 20)
 # B) PROJEKCE BODŮ HRÁČŮ
 # =====================================================================
 # Rozklad na složky je nutný, protože každá reaguje na soupeře jinak:
-#   - nástup, karty, defcon, bonusy   -> na soupeři nezávisí (bereme průměr)
-#   - góly, asistence, penalty        -> škálují útočnou silou týmu
-#   - čisté konto                     -> jde PŘÍMO z Poissona, ne z historie
-#   - obdržené góly                   -> taky přímo z Poissona
-#   - zákroky brankáře                -> škálují silou soupeřova útoku
-BODY_CISTE_K <- c(GK = 4, DEF = 4, MID = 1, FWD = 0)
+#   - start/střídání, karty            -> na soupeři nezávisí (bereme průměr)
+#   - góly, asistence, neprom. penalty -> škálují útočnou silou týmu
+#   - chycené penalty (GK)             -> škálují silou soupeřova útoku
+#   - čisté konto, výhra               -> PŘÍMO z Poissona × četnost hráče
+BODY_CISTE_K <- c(GK = 5, DEF = 5, MID = 1, FWD = 0)
 
 hraci_slozky <- db_hraci_kola |>
-  mutate(w = 0.5 ^ (as.numeric(DNES - datum) / PAR$hl_hrac_dny)) |>
-  group_by(code) |>
+  filter(!is.na(id)) |>
+  mutate(w = 0.5 ^ (as.numeric(DNES - datum) / PAR$hl_hrac_dny),
+         r_hral = as.numeric(played | minutes > 0),
+         r_45   = as.numeric(minutes >= 45)) |>
+  group_by(id) |>
   summarise(
     kol         = n(),
     minuty_prum = weighted.mean(minutes, w),
-    across(c(b_nastup, b_goly, b_asistence, b_penalty, b_karty,
-             b_vlastni, b_defcon, b_bonus, b_zakroky),
+    across(c(b_nastup, b_goly, b_asistence, b_penalty, b_karty, b_chytane,
+             r_hral, r_45),
            ~ weighted.mean(.x, w), .names = "{.col}_avg"),
     .groups = "drop"
   )
 
-# Pozor: pozice se mezi sezonami mění (viz db_hraci$zmenil_pozici).
-# Autoritou je LETOŠNÍ pozice z db_hraci, protože podle ní se boduje.
-# Body za góly z loňska proto přepočítáme na letošní sazbu.
-BODY_GOL <- c(GK = 6, DEF = 6, MID = 5, FWD = 4)
-
+# Historie je v 02_join.R rozložená už s LETOŠNÍ pozicí Tattica,
+# takže body za gól odpovídají letošní sazbě.
 projekce <- db_hraci |>
-  inner_join(hraci_slozky, by = "code") |>
+  mutate(code = id) |>
+  inner_join(hraci_slozky, by = "id") |>
   inner_join(tym_metriky, by = "tym") |>
   mutate(
     af_h  = xgf_h / mean(tym_metriky$xgf_h),
-    af_n  = xgf_n / mean(tym_metriky$xgf_n),
-    sf_h  = xga_h / mean(tym_metriky$xga_h),   # škála pro zákroky GK
-    sf_n  = xga_n / mean(tym_metriky$xga_n),
+    af_n  = xgf_n / mean(tym_metriky$xgf_n, na.rm = TRUE),
+    sf_h  = xga_h / mean(tym_metriky$xga_h),   # škála pro chycené penalty
+    sf_n  = xga_n / mean(tym_metriky$xga_n, na.rm = TRUE),
 
-    ck_h  = unname(BODY_CISTE_K[pozice]) * pck_h ^ PAR$elasticita_ck,
-    ck_n  = unname(BODY_CISTE_K[pozice]) * pck_n ^ PAR$elasticita_ck,
-    gc_h  = if_else(pozice %in% c("GK", "DEF"), -egc_h, 0),
-    gc_n  = if_else(pozice %in% c("GK", "DEF"), -egc_n, 0),
+    ck_h  = unname(BODY_CISTE_K[pozice]) * pck_h ^ PAR$elasticita_ck * r_45_avg,
+    ck_n  = unname(BODY_CISTE_K[pozice]) * pck_n ^ PAR$elasticita_ck * r_45_avg,
+    vy_h  = pvy_h * r_hral_avg,
+    vy_n  = pvy_n * r_hral_avg,
 
     # body na ZÁPAS
-    zap_h = b_nastup_avg + b_karty_avg + b_vlastni_avg + b_defcon_avg +
-            b_bonus_avg + ck_h + gc_h +
+    zap_h = b_nastup_avg + b_karty_avg + ck_h + vy_h +
             (b_goly_avg + b_asistence_avg + b_penalty_avg) * af_h +
-            b_zakroky_avg * sf_h,
-    zap_n = b_nastup_avg + b_karty_avg + b_vlastni_avg + b_defcon_avg +
-            b_bonus_avg + ck_n + gc_n +
+            b_chytane_avg * sf_h,
+    zap_n = b_nastup_avg + b_karty_avg + ck_n + vy_n +
             (b_goly_avg + b_asistence_avg + b_penalty_avg) * af_n +
-            b_zakroky_avg * sf_n,
+            b_chytane_avg * sf_n,
 
     # body na KOLO = body na zápas × počet zápasů v kole × p(nastoupí)
     proj_h = zap_h * zapasu_h * p_hraje,
-    proj_n = zap_n * zapasu_n * p_hraje,
+    proj_n = coalesce(zap_n, 0) * zapasu_n * p_hraje,
     hodnota = proj_h / cena
   )
 
 # --- kdo do optimalizace nevstupuje ---------------------------------
-# 1) nováčci bez historie 25/26 (nemáme z čeho projektovat)
+# 1) hráči bez historie i bez letošních zápasů (nemáme z čeho projektovat)
 # 2) hráči pod prahem odehraných kol — jeden gól v jednom startu by je
 #    jinak vystřelil na špičku žebříčku
 # 3) hráči pod prahem pravděpodobnosti nastoupení (default 0 = nikdo)
@@ -279,6 +287,7 @@ vyber_sestavu <- function(kadr, kriterium = "proj_n") {
     add_constraint(sum_over(x[i], i = 1:n, poz[i] == "GK") == 1) |>
     add_constraint(sum_over(x[i], i = 1:n, poz[i] == p) >= PAR$xi_min[[p]],
                    p = names(PAR$xi_min)) |>
+    add_constraint(sum_over(x[i], i = 1:n, poz[i] == "FWD") <= PAR$xi_max_fwd) |>
     add_constraint(sum_over(cp[i], i = 1:n) == 1) |>
     add_constraint(cp[i] <= x[i], i = 1:n)
 
@@ -329,7 +338,7 @@ moznosti <- map_dfr(seq_len(nrow(kadr_sloty)), function(i) {
 # =====================================================================
 #   sestav_tym()                          # vše na variantě 1
 #   sestav_tym(c(DEF2 = 3, MID1 = 2))     # změní jen dva sloty
-#   sestav_tym(c(MID3 = "Salah"))         # hráč mimo nabídku, dle web_name
+#   sestav_tym(c(MID3 = "Nico Paz"))      # hráč mimo nabídku, dle jména v Tatticu
 # Při shodném jménu ve víc klubech uveď "Jméno / Klub".
 najdi_hrace_podle_jmena <- function(vstup) {
   casti <- str_split(vstup, "\\s*/\\s*", n = 2)[[1]]
@@ -453,13 +462,12 @@ write.csv(pool |> arrange(desc(proj_h)) |>
 # CO TENHLE MODEL JEŠTĚ NEUMÍ (vědomě, ne omylem)
 # =====================================================================
 # 1) PŘESTUPY. Optimalizuje kádr od nuly, jako by byl každý týden
-#    wildcard. Reálně máš 1 volný přestup (bankovatelný do 5) a -4 body
+#    Tactical Overhaul. Reálně máš 1 volný přestup (bankovatelný do 5) a -5 bodů
 #    za každý další. Správně je to víceperiodická úloha přes horizont,
 #    ne 15krát jednoperiodický knapsack. Tohle je největší díra.
-# 2) PRODEJNÍ CENA. FPL ti z růstu ceny vrátí jen polovinu zaokrouhlenou
-#    dolů, takže hodnota kádru závisí na historii nákupů. Model počítá
-#    s aktuální cenou.
-# 3) CHIPY (wildcard, free hit, bench boost, triple captain).
+# 2) PRODEJNÍ CENA. U Tattica se prodává za aktuální cenu, tady
+#    žádná díra není (na rozdíl od FPL).
+# 3) CHIPY (Tactical Overhaul, Underdog, Fortress, Total Football).
 # 4) VARIANCE. Optimalizuje střední hodnotu. Pro honbu na rank v miniligách
 #    je relevantní i rozptyl a vlastnictví hráče (`vlastni_pct` je v datech).
 # 5) AUTOMATICKÉ STŘÍDÁNÍ. Lavička je seřazená, ale očekávané body

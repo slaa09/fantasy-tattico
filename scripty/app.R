@@ -1,22 +1,27 @@
 # =====================================================================
-# app.R — Fantasy Premier League: rozhodovací pomůcka
+# app.R — Tattico Fantasy Serie A: rozhodovací pomůcka
 #
 # Jeden soubor. Spustitelný přes shiny::runApp() nebo tlačítkem
 # "Run App" v RStudiu, z adresáře, kde leží složka data/.
 #
-# ARCHITEKTURA (stejná jako u Serie A): appka čte RAW výstup stahovacích
-# skriptů a join i model si počítá sama při startu / refreshi.
+# ARCHITEKTURA (stejná jako u FPL verze): appka čte RAW výstup
+# stahovacích skriptů a join i model si počítá sama při startu / refreshi.
 # 02_join.R ani 03_model.R se pro appku spouštět NEMUSÍ.
 #
 # Vstupní data z 04_update.R (POVINNÉ):
-#   data/boot.rds        bootstrap-static (hráči, týmy, kola)
-#   data/program.rds     fixtures 26/27
-#   data/zive.rds        hráč × kolo, letošní sezona
-#   data/cena_log.rds    log změn cen            (volitelné)
-#   data/stav_log.rds    log dostupnosti         (volitelné)
+#   data/hraci.rds       hráči Tattica (cena, pozice, klub, zdraví)
+#   data/zive.rds        hráč × zápas, letošní sezona, včetně bodů
+#   data/program.rds     rozpis 26/27 s výsledky
+#   data/kola.rds        kola a deadliny
+#   data/kluby.rds       kluby (plný název <-> zkratka)
+#   data/zraneni.rds     datum návratu zraněných   (volitelné)
+#   data/cena_log.rds    log změn cen               (volitelné)
+#   data/stav_log.rds    log dostupnosti            (volitelné)
 #
-# Prior z 01_stahovani.R (VOLITELNÉ — bez nich se jede jen na letošku):
-#   data/hist_kola.rds, hist_hraci.rds, hist_tymy.rds, hist_zapasy.rds
+# Prior z 01_stahovani.R + párování z 04_update.R (VOLITELNÉ — bez nich
+# se jede jen na letošku):
+#   data/hist_kola.rds, hist_hraci.rds, hist_tymy.rds, hist_zapasy.rds,
+#   data/mapa_hracu.rds
 #
 # Balíčky: shiny DT dplyr tidyr purrr tibble stringr
 #          ompr ompr.roi ROI.plugin.glpk
@@ -55,13 +60,17 @@ PAR <- list(
   rozpad_kolo  = 0.6,    # váha kola v horizontu: rozpad_kolo^offset
   elasticita_ck = 1.0,   # jak silně sílu soupeře promítat do čistých kont
 
-  # --- pravidla FPL ---
+  # --- dostupnost podle zdravotního stavu Tattica ---
+  # Zraněný hráč se známým datem návratu se počítá jako dostupný od
+  # prvního kola, jehož deadline je po tomto datu; bez data jako tady.
+  p_status = c(fit = 1, suspension_risk = 1, injured = 0, suspended = 0),
+
+  # --- pravidla Tattica ---
   rozpocet     = 100.0,  # £m
   kadr         = c(GK = 2L, DEF = 5L, MID = 5L, FWD = 3L),
   xi_velikost  = 11L,
   max_z_klubu  = 3L,
-  cena_hitu    = 4,      # FPL: -4 body za přestup nad rámec volných
-                         # (Tattico má -5; tohle je jiná hra, nepřebírat)
+  cena_hitu    = 5,      # Tattico: -5 bodů za přestup nad rámec volných
 
   # --- řazení návrhů přestupů ---
   # Přestupy se řadí podle zisku přes celý horizont (XI přepočtené na vážené
@@ -72,14 +81,24 @@ PAR <- list(
   min_kol          = 0L    # práh odehraných kol pro vstup do poolu
 )
 
-BODY_GOL     <- c(GK = 6, DEF = 6, MID = 5, FWD = 4)
-BODY_CISTE_K <- c(GK = 4, DEF = 4, MID = 1, FWD = 0)
-PRAH_DEFCON  <- c(GK = Inf, DEF = 10, MID = 12, FWD = 12)
-POZICE       <- c(`1` = "GK", `2` = "DEF", `3` = "MID", `4` = "FWD")
+# Bodování Tattica (https://tattico.com/rules). Ověřeno na všech řádcích
+# letošní sezony: body z /players/{id}/info == součet složek.
+BODY_GOL     <- c(GK = 8, DEF = 6, MID = 5, FWD = 4)
+BODY_CISTE_K <- c(GK = 5, DEF = 5, MID = 1, FWD = 0)   # jen při >= 45 min
+BODY_START   <- 2
+BODY_STRIDANI <- 1
+BODY_ASIST   <- 3
+BODY_VYHRA   <- 1                                      # jen kdo nastoupil
+BODY_ZK      <- -1                                     # při ŽK i ČK jen ČK
+BODY_CK      <- -3
+BODY_PEN_MIS <- -3
+BODY_PEN_CHY <- 5
+POZICE       <- c(goalkeeper = "GK", defender = "DEF", midfielder = "MID", striker = "FWD")
 POZ_PORADI   <- c("GK", "DEF", "MID", "FWD")
 
-# Všechny legální formace XI (bez brankáře, ten je vždy právě jeden).
-FORMACE <- expand_grid(DEF = 3:5, MID = 2:5, FWD = 1:3) |>
+# Legální formace XI podle Tattica: 1 GK, aspoň 3 DEF, aspoň 3 MID,
+# 1–3 FWD (víc než 5 DEF/MID nejde, kádr jich víc nemá).
+FORMACE <- expand_grid(DEF = 3:5, MID = 3:5, FWD = 1:3) |>
   filter(DEF + MID + FWD == 10L)
 
 # =====================================================================
@@ -119,7 +138,7 @@ resp_options <- function(prio, pageLength = 15) {
 
 dny_cs <- c("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
 fmt_cas <- function(t) {
-  l <- as.POSIXlt(t, tz = "Europe/Prague")
+  l <- as.POSIXlt(t, tz = "Europe/Rome")
   sprintf("%s %d %s, %02d:%02d", dny_cs[l$wday + 1], l$mday, month.abb[l$mon + 1], l$hour, l$min)
 }
 fmt_zbyva <- function(t) {
@@ -133,49 +152,53 @@ fmt_zbyva <- function(t) {
 # Váha prioru v závislosti na počtu odehraných zápasů / kol.
 vaha_prioru <- function(k, start, K, p) start * pmax(0, 1 - k / K)^p
 
-# Prodejní cena podle pravidel FPL: z NÁRŮSTU ceny dostaneš jen polovinu
-# zaokrouhlenou dolů na 0,1; proti poklesu ochranu nemáš.
-# Pozor: tohle je rozdíl proti Tatticu, kde se prodává za aktuální cenu.
-prodejni_cena <- function(nakup, nyni) {
-  n10 <- round(nakup * 10); a10 <- round(nyni * 10)
-  ifelse(a10 > n10, n10 + (a10 - n10) %/% 2L, a10) / 10
+# Tattico: kupuje i prodává se za AKTUÁLNÍ cenu (žádná polovina růstu
+# jako u FPL). Funkce zůstává, ať je jasné, kde by se to měnilo.
+prodejni_cena <- function(nakup, nyni) nyni
+
+# Zkratka zdravotního stavu pro tabulky
+STATUS_ZKR <- c(fit = "", injured = "INJ", suspended = "SUS", suspension_risk = "RISK")
+STATUS_TXT <- c(fit = "Fit", injured = "Injured", suspended = "Suspended",
+                suspension_risk = "Suspension risk")
+priznak_txt <- function(status, p) {
+  z <- unname(STATUS_ZKR[status]); z[is.na(z)] <- toupper(status[is.na(z)])
+  ifelse(status == "fit" & p >= 1, "",
+         str_squish(paste0(z, ifelse(p < 1, paste0(" ", round(100 * p), "%"), ""))))
 }
 
-# Rozklad bodů FPL na složky. Ověřeno na 29 757 řádcích sezony 25/26
-# (residuum total_points - body_slozky == 0 na každém řádku).
-STATY_BODY <- c("minutes", "goals_scored", "assists", "clean_sheets",
-                "goals_conceded", "saves", "penalties_missed",
-                "penalties_saved", "yellow_cards", "red_cards",
-                "own_goals", "bonus", "defensive_contribution")
+# Rozklad bodů Tattica na složky. Vstup: řádek = hráč × ZÁPAS.
+# Kromě bodových složek vrací dvě "míry", které model potřebuje pro
+# týmové události: r_hral (nastoupil) a r_45 (odehrál >= 45 min —
+# podmínka čistého konta).
+STATY_BODY <- c("started", "subbed_on", "played", "minutes", "goals", "assists",
+                "clean_sheets", "yellow_cards", "red_cards", "victories",
+                "missed_penalties", "saved_penalties")
 
 rozloz_body <- function(d) {
-  d <- doplnit(d, c(STATY_BODY, "total_points"))
+  d <- doplnit(d, c(STATY_BODY, "points"))
   d |>
-    mutate(across(all_of(c(STATY_BODY, "total_points")),
-                  ~ coalesce(as.numeric(.x), 0))) |>
+    mutate(across(all_of(c(STATY_BODY, "points")), ~ coalesce(as.numeric(.x), 0))) |>
     mutate(
-      b_nastup      = case_when(minutes >= 60 ~ 2, minutes > 0 ~ 1, TRUE ~ 0),
-      b_goly        = goals_scored * unname(BODY_GOL[pozice]),
-      b_asistence   = assists * 3,
+      b_nastup      = BODY_START * started + BODY_STRIDANI * subbed_on,
+      b_goly        = goals * unname(BODY_GOL[pozice]),
+      b_asistence   = BODY_ASIST * assists,
       b_ciste_konto = clean_sheets * unname(BODY_CISTE_K[pozice]),
-      b_obdrzene    = if_else(pozice %in% c("GK", "DEF"), -(goals_conceded %/% 2), 0),
-      b_zakroky     = if_else(pozice == "GK", saves %/% 3, 0),
-      b_penalty     = -2 * penalties_missed + 5 * penalties_saved,
-      b_karty       = -1 * yellow_cards - 3 * red_cards,
-      b_vlastni     = -2 * own_goals,
-      b_defcon      = if_else(defensive_contribution >= unname(PRAH_DEFCON[pozice]), 2, 0),
-      b_bonus       = bonus,
-      body_slozky   = b_nastup + b_goly + b_asistence + b_ciste_konto +
-                      b_obdrzene + b_zakroky + b_penalty + b_karty +
-                      b_vlastni + b_defcon + b_bonus
+      b_vyhra       = BODY_VYHRA * victories,
+      b_karty       = BODY_ZK * if_else(red_cards > 0, 0, yellow_cards) + BODY_CK * red_cards,
+      b_penalty     = BODY_PEN_MIS * missed_penalties,
+      b_chytane     = BODY_PEN_CHY * saved_penalties,
+      body_slozky   = b_nastup + b_goly + b_asistence + b_ciste_konto + b_vyhra +
+                      b_karty + b_penalty + b_chytane,
+      r_hral        = as.numeric(played > 0 | minutes > 0),
+      r_45          = as.numeric(minutes >= 45)
     )
 }
 
-# Složky, které se v modelu průměrují z historie. Čisté konto a obdržené
-# góly tu NEJSOU — ty jdou přímo z Poissonova modelu, protože jsou to
-# primárně týmové události.
-SLOZKY_HRAC <- c("b_nastup", "b_goly", "b_asistence", "b_penalty",
-                 "b_karty", "b_vlastni", "b_defcon", "b_bonus", "b_zakroky")
+# Složky, které se v modelu průměrují z historie hráče. Čisté konto a výhra
+# tu NEJSOU — to jsou týmové události a jdou z Poissonova modelu; od hráče
+# se bere jen to, jak často u nich je (r_45, r_hral).
+SLOZKY_HRAC <- c("b_nastup", "b_goly", "b_asistence", "b_penalty", "b_karty",
+                 "b_chytane", "r_hral", "r_45")
 
 # =====================================================================
 # NAČTENÍ DAT
@@ -191,24 +214,28 @@ nacti_data <- function() {
     if (file.exists(p)) readRDS(p) else NULL
   }
 
-  boot    <- vyzaduj("boot.rds")
+  hraci   <- vyzaduj("hraci.rds")
   program <- vyzaduj("program.rds")
   zive    <- vyzaduj("zive.rds")
+  kola    <- vyzaduj("kola.rds")
+  kluby   <- vyzaduj("kluby.rds")
 
-  if (!is.data.frame(boot$elements) || nrow(boot$elements) == 0)
-    stop("boot.rds contains no players — re-run 04_update.R", call. = FALSE)
-  if (!is.data.frame(zive) || !all(c("GW", "element") %in% names(zive)))
-    zive <- tibble(GW = integer(), element = integer())
+  if (!is.data.frame(hraci) || nrow(hraci) == 0)
+    stop("hraci.rds contains no players — re-run 04_update.R", call. = FALSE)
+  if (!is.data.frame(zive) || !all(c("GW", "id") %in% names(zive)))
+    zive <- tibble(GW = integer(), id = integer())
 
   list(
-    boot = boot, program = program, zive = zive,
-    stazeno = file.mtime(file.path("data", "boot.rds")),
+    hraci = hraci, program = program, zive = zive, kola = kola, kluby = kluby,
+    stazeno = file.mtime(file.path("data", "hraci.rds")),
+    zraneni  = volitelne("zraneni.rds"),
     cena_log = volitelne("cena_log.rds"),
     stav_log = volitelne("stav_log.rds"),
-    hist_kola  = volitelne("hist_kola.rds"),
-    hist_hraci = volitelne("hist_hraci.rds"),
-    hist_tymy  = volitelne("hist_tymy.rds"),
-    hist_zapasy = volitelne("hist_zapasy.rds")
+    hist_kola   = volitelne("hist_kola.rds"),
+    hist_hraci  = volitelne("hist_hraci.rds"),
+    hist_tymy   = volitelne("hist_tymy.rds"),
+    hist_zapasy = volitelne("hist_zapasy.rds"),
+    mapa_hracu  = volitelne("mapa_hracu.rds")
   )
 }
 
@@ -216,41 +243,28 @@ nacti_data <- function() {
 # PŘÍPRAVA — join + model, vše live
 # =====================================================================
 priprav <- function(RAW, par = PAR) {
-  boot <- RAW$boot; program <- RAW$program; zive <- RAW$zive
+  program <- RAW$program; zive <- RAW$zive
   zpravy <- character()
+  TED <- Sys.time()
 
   # -------------------------------------------------------------------
-  # 0) TÝMY — klíč je `code`, stabilní napříč sezonami.
-  #    `id` se každou sezonu přečísluje podle abecedy.
+  # 0) TÝMY — klíč je zkratka Tattica (INT, MIL, …). Historie z
+  #    API-Football je na stejné zkratky převedená už v 01_stahovani.R.
   # -------------------------------------------------------------------
   ma_hist <- !is.null(RAW$hist_kola) && !is.null(RAW$hist_hraci) &&
              !is.null(RAW$hist_tymy) && !is.null(RAW$hist_zapasy)
 
-  db_tymy <- if (ma_hist) {
-    full_join(
-      RAW$hist_tymy |> transmute(code, id_hist = id, nazev_hist = short_name),
-      boot$teams    |> transmute(code, id_akt = id, nazev_akt = short_name),
-      by = "code"
-    )
-  } else {
-    boot$teams |> transmute(code, id_akt = id, nazev_akt = short_name,
-                            id_hist = NA_integer_, nazev_hist = NA_character_)
-  }
-
-  db_tymy <- db_tymy |>
-    mutate(nazev = coalesce(nazev_akt, nazev_hist),
-           v_lize_loni = !is.na(id_hist), v_lize_letos = !is.na(id_akt))
-
-  tym_akt  <- setNames(db_tymy$nazev, db_tymy$id_akt)
-  tym_hist <- setNames(db_tymy$nazev, db_tymy$id_hist)
+  tymy_letos <- RAW$kluby$kod
+  tymy_loni  <- if (ma_hist) RAW$hist_tymy$kod else character()
 
   # Dědění: o podobnosti konkrétního nováčka a konkrétního sestupujícího
   # nevíme nic, takže nováček nedědí po jednom týmu. Každý zápas
   # sestupujícího v loňské sezoně se rozpočítá rovným dílem mezi všechny
   # nováčky (viz rozprostri_dedeni níže) — nováček tak vstupuje do Poissona
   # s PRŮMĚREM sestupujících a s menší vahou než plnohodnotný tým.
-  novacci     <- db_tymy |> filter(v_lize_letos, !v_lize_loni)  |> pull(nazev) |> sort()
-  sestupujici <- db_tymy |> filter(!v_lize_letos, v_lize_loni) |> pull(nazev) |> sort()
+  novacci     <- sort(setdiff(tymy_letos, tymy_loni))
+  sestupujici <- sort(setdiff(tymy_loni, tymy_letos))
+  if (!ma_hist) novacci <- character()
 
   rozprostri_dedeni <- function(v) {
     if (!length(novacci) || !length(sestupujici)) return(mutate(v, vaha_dedeni = 1))
@@ -266,54 +280,37 @@ priprav <- function(RAW, par = PAR) {
   }
 
   # -------------------------------------------------------------------
-  # 1) KOLA — které je aktuální, které příští
+  # 1) KOLA — které je aktuální, které příští (podle času TEĎ, ne stažení)
   # -------------------------------------------------------------------
-  udalosti <- boot$events |>
-    doplnit("data_checked", NA) |> doplnit("deadline_time", NA_character_) |>
-    doplnit(c("is_current", "is_next", "finished"), FALSE)
-  kola_hotova <- udalosti |>
-    mutate(uzavreno = coalesce(as.logical(data_checked), finished)) |>
-    filter(uzavreno) |> pull(id)
-  akt_kolo <- if (length(kola_hotova)) max(kola_hotova) else 0L
-
+  kola <- RAW$kola |>
+    mutate(zacalo = deadline <= TED,
+           hotovo = zacalo & dohrano == zapasu)
+  akt_kolo <- kola |> filter(hotovo) |> pull(GW) |> max(0L)
   pristi_kolo <- {
-    k <- udalosti |> filter(coalesce(is_next, FALSE)) |> pull(id)
-    if (length(k)) min(k) else min(akt_kolo + 1L, 38L)
+    k <- kola |> filter(!zacalo) |> pull(GW)
+    if (length(k)) min(k) else stop("No upcoming gameweeks — is the season over?", call. = FALSE)
   }
-
-  # Uzávěrky: deadline_time je v UTC, zobrazuje se v pražském čase.
-  cas_uzaverky <- function(k) {
-    t <- as.POSIXct(udalosti$deadline_time[udalosti$id == k][1],
-                    format = "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
-    t
-  }
-  bezici <- udalosti |> filter(coalesce(is_current, FALSE), !coalesce(finished, FALSE)) |> pull(id)
-  bezici_kolo <- if (length(bezici)) min(bezici) else NA_integer_
-  uzaverka_pristi <- cas_uzaverky(pristi_kolo)
-  uzaverka_bezici <- if (is.na(bezici_kolo)) as.POSIXct(NA) else cas_uzaverky(bezici_kolo)
+  bezici <- kola |> filter(zacalo, !hotovo) |> pull(GW)
+  bezici_kolo <- if (length(bezici)) max(bezici) else NA_integer_
+  uzaverka <- function(k) kola$deadline[kola$GW == k][1]
+  uzaverka_pristi <- uzaverka(pristi_kolo)
+  uzaverka_bezici <- if (is.na(bezici_kolo)) as.POSIXct(NA) else uzaverka(bezici_kolo)
 
   # -------------------------------------------------------------------
   # 2) VÝSLEDKY — letošní dohrané + loňská sezona jako prior
   # -------------------------------------------------------------------
   vysledky_akt <- program |>
-    filter(coalesce(finished, FALSE), !is.na(team_h_score)) |>
-    transmute(match_date = as.Date(substr(kickoff_time, 1, 10)),
-              home = unname(tym_akt[as.character(team_h)]),
-              away = unname(tym_akt[as.character(team_a)]),
-              home_goals = team_h_score, away_goals = team_a_score,
-              prior = FALSE, vaha_dedeni = 1)
+    filter(finished) |>
+    transmute(match_date = as.Date(vykop, tz = "Europe/Rome"),
+              home = home_kod, away = away_kod,
+              home_goals, away_goals, prior = FALSE, vaha_dedeni = 1)
 
   w_minula <- vaha_prioru(akt_kolo, par$tym_start, par$tym_konec, par$tym_tvar)
 
   vysledky_hist <- if (ma_hist && w_minula > 0) {
     RAW$hist_zapasy |>
-      filter(!is.na(team_h_score)) |>
-      transmute(match_date = as.Date(substr(kickoff_time, 1, 10)),
-                home = unname(tym_hist[as.character(team_h)]),
-                away = unname(tym_hist[as.character(team_a)]),
-                home_goals = team_h_score, away_goals = team_a_score,
-                prior = TRUE) |>
-      filter(!is.na(home), !is.na(away)) |>
+      filter(!is.na(home_goals)) |>
+      transmute(match_date, home, away, home_goals, away_goals, prior = TRUE) |>
       rozprostri_dedeni()
   } else tibble()
 
@@ -340,7 +337,7 @@ priprav <- function(RAW, par = PAR) {
                              defence_id = home, home = 0L, goals = away_goals)
   ) |>
     mutate(
-      weight = 0.5 ^ (as.numeric(DNES - match_date) / par$hl_tym_dny),
+      weight = 0.5 ^ (pmax(0, as.numeric(DNES - match_date)) / par$hl_tym_dny),
       weight = weight * if_else(prior, w_minula, 1) * coalesce(vaha_dedeni, 1),
       weight = weight / max(weight),
       across(c(attack_id, defence_id), ~ factor(.x, levels = tymy))
@@ -352,12 +349,9 @@ priprav <- function(RAW, par = PAR) {
 
   # --- horizont nadcházejících kol ---
   horizont <- program |>
-    filter(!is.na(event), event >= pristi_kolo,
-           event < pristi_kolo + par$horizont) |>
-    transmute(kolo = event,
-              match_date = as.Date(substr(kickoff_time, 1, 10)),
-              home = unname(tym_akt[as.character(team_h)]),
-              away = unname(tym_akt[as.character(team_a)]))
+    filter(!is.na(kolo), kolo >= pristi_kolo, kolo < pristi_kolo + par$horizont) |>
+    transmute(kolo, match_date = as.Date(vykop, tz = "Europe/Rome"),
+              home = home_kod, away = away_kod)
 
   if (nrow(horizont) == 0)
     stop("No upcoming gameweeks in the fixture list — is the season over?", call. = FALSE)
@@ -378,13 +372,12 @@ priprav <- function(RAW, par = PAR) {
   prognoza <- fx |>
     left_join(fx |> select(kolo, match_date, tym, souper, xg_souper = xg),
               by = c("kolo", "match_date", "tym" = "souper", "souper" = "tym")) |>
+    mutate(p_vyhra = map2_dbl(xg, xg_souper, ~ pravdepodobnosti_zapasu(.x, .y)$h)) |>
     transmute(
       tym, souper, kolo, match_date, doma = home == 1L,
       xgf = xg, xga = xg_souper,
       p_ciste_konto = dpois(0, xg_souper),
-      # Očekávaná srážka za obdržené góly: -1 bod za každé DVA obdržené.
-      # E[floor(GC/2)] pod Poissonem, NE floor(E[GC]/2) — Jensen.
-      e_srazka_gc = map_dbl(xg_souper, ~ sum((0:15 %/% 2) * dpois(0:15, .x)))
+      p_vyhra
     ) |>
     mutate(vaha_kolo = par$rozpad_kolo ^ (kolo - pristi_kolo))
 
@@ -410,7 +403,7 @@ priprav <- function(RAW, par = PAR) {
               xgf_h = weighted.mean(xgf, vaha_kolo),
               xga_h = weighted.mean(xga, vaha_kolo),
               pck_h = weighted.mean(p_ciste_konto, vaha_kolo),
-              egc_h = weighted.mean(e_srazka_gc, vaha_kolo),
+              pvy_h = weighted.mean(p_vyhra, vaha_kolo),
               .groups = "drop") |>
     left_join(
       prognoza |> filter(kolo == pristi_kolo) |>
@@ -418,69 +411,70 @@ priprav <- function(RAW, par = PAR) {
         summarise(zapasu_n = n(),
                   souper_n = paste0(souper, if_else(doma, " (D)", " (V)"), collapse = " + "),
                   xgf_n = mean(xgf), xga_n = mean(xga),
-                  pck_n = mean(p_ciste_konto), egc_n = mean(e_srazka_gc),
+                  pck_n = mean(p_ciste_konto), pvy_n = mean(p_vyhra),
                   .groups = "drop"),
       by = "tym"
     ) |>
     mutate(zapasu_n = coalesce(zapasu_n, 0L),          # volné kolo = 0 zápasů
-           souper_n = coalesce(souper_n, "—"))
+           souper_n = coalesce(souper_n, "—"),
+           across(c(xgf_n, xga_n, pck_n, pvy_n), ~ coalesce(.x, 0)))
 
   # -------------------------------------------------------------------
   # 4) HRÁČI — kartotéka 26/27
   # -------------------------------------------------------------------
-  el <- boot$elements |> doplnit(c("news", "selected_by_percent"), NA_character_)
+  # Dostupnost: Tattico má jen stav (fit / injured / suspended /
+  # suspension_risk) a u části zraněných datum návratu. Z data se spočítá
+  # dostupnost pro příští kolo (p_hraje) i pro celý horizont (p_hraje_h =
+  # váhovaný podíl kol horizontu, jejichž deadline je po návratu).
+  navraty <- if (!is.null(RAW$zraneni) && nrow(RAW$zraneni))
+    RAW$zraneni |> filter(!is.na(id)) |> group_by(id) |>
+      summarise(navrat = suppressWarnings(max(navrat, na.rm = TRUE)), .groups = "drop") |>
+      mutate(navrat = if_else(is.finite(navrat), navrat, as.Date(NA)))
+  else tibble(id = integer(), navrat = as.Date(character()))
 
-  db_hraci <- el |>
+  kola_h <- kola |> filter(GW >= pristi_kolo, GW < pristi_kolo + par$horizont) |>
+    transmute(GW, d = as.Date(deadline, tz = "Europe/Rome"),
+              w = par$rozpad_kolo ^ (GW - pristi_kolo))
+
+  db_hraci <- RAW$hraci |>
+    filter(!is.na(tym), dostupny) |>
+    left_join(navraty, by = "id") |>
     transmute(
-      code, element = id, hrac = web_name,
-      jmeno = paste(first_name, second_name),
-      pozice = unname(POZICE[as.character(element_type)]),
-      tym    = unname(tym_akt[as.character(team)]),
-      cena   = now_cost / 10,
-      status,
-      p_hraje = case_when(
-        !is.na(chance_of_playing_next_round) ~ chance_of_playing_next_round / 100,
-        status == "a" ~ 1, TRUE ~ 0),
-      zprava = coalesce(str_squish(news), ""),
-      vlastni_pct = suppressWarnings(as.numeric(selected_by_percent))
+      code = id, element = id, hrac = jmeno, jmeno, pozice, tym, cena,
+      status = zdravi,
+      p_zaklad = coalesce(unname(par$p_status[zdravi]), 1),
+      navrat,
+      p_hraje = if_else(p_zaklad < 1 & !is.na(navrat) & navrat <= as.Date(uzaverka_pristi), 1, p_zaklad),
+      p_hraje_h = map2_dbl(p_zaklad, navrat, function(p, n) {
+        if (p >= 1 || is.na(n)) return(p)
+        sum(kola_h$w * if_else(kola_h$d >= n, 1, p)) / sum(kola_h$w)
+      }),
+      zprava = str_squish(paste0(zdravi_detail,
+                                 if_else(!is.na(navrat) & !str_detect(zdravi_detail, "(?i)return"),
+                                         paste0(" (back ", format(navrat, "%d %b"), ")"), ""))),
+      vlastni_pct = vlastnictvi,
+      body_letos = as.integer(body_celkem)
     ) |>
-    filter(!is.na(pozice), !is.na(tym))        # vyhodí i element_type 5 (manažer)
+    select(-p_zaklad)
 
   # -------------------------------------------------------------------
   # 5) LETOŠNÍ FORMA — složky bodů na ZÁPAS, exponenciálně vážené
   # -------------------------------------------------------------------
-  # /event/{gw}/live/ dává statistiky sečtené za KOLO. Normalizace na
-  # zápas je v DENOMINÁTORU: do `w_sum` se přičítá w × počet zápasů týmu
-  # v kole, zatímco do čitatele jde součet za celé kolo. Pro aditivní
-  # složky (góly, asistence) to dá správný průměr na zápas.
-  #
-  # U dvojkol je to u PRAHOVÝCH složek aproximace: FPL dá za dva starty
-  # 2+2 = 4 body za nástup, ale endpoint vrátí sečtené minuty (180), z
-  # nichž rozklad spočítá jen 2. Stejně u prahu DEFCON. Postihuje to
-  # ~1,4 % řádků. Loňská data tím netrpí — archiv je per zápas.
-  zapasu_v_kole <- bind_rows(
-    program |> filter(!is.na(event)) |> transmute(GW = event, tym_id = team_h),
-    program |> filter(!is.na(event)) |> transmute(GW = event, tym_id = team_a)
-  ) |> count(GW, tym_id, name = "zapasu_kolo")
-
+  # Tattico dává statistiky po ZÁPASECH (dvojkolo = dva řádky), takže
+  # průměr na zápas je přímo průměr řádků, bez korekce na počet zápasů.
+  ref_kolo <- max(c(akt_kolo, zive$GW), na.rm = TRUE)
   akt <- if (nrow(zive) > 0) {
     zive |>
-      inner_join(el |> transmute(element = id, code, tym_id = team,
-                                 pozice = unname(POZICE[as.character(element_type)])),
-                 by = "element") |>
-      filter(pozice %in% names(BODY_GOL)) |>
-      left_join(zapasu_v_kole, by = c("GW", "tym_id")) |>
-      mutate(zapasu_kolo = pmax(coalesce(zapasu_kolo, 1L), 1L)) |>
+      inner_join(db_hraci |> select(id = code, pozice), by = "id") |>
       rozloz_body() |>
-      mutate(w = 0.5 ^ ((akt_kolo - GW) / par$hl_kol)) |>
-      group_by(code) |>
+      mutate(w = 0.5 ^ ((ref_kolo - GW) / par$hl_kol)) |>
+      group_by(code = id) |>
       summarise(
         kol      = n(),
-        odehral  = sum(minutes > 0),
-        w_sum    = sum(w * zapasu_kolo),
+        odehral  = sum(r_hral),
+        w_sum    = sum(w),
         across(all_of(SLOZKY_HRAC), ~ sum(w * .x), .names = "s_{.col}"),
         s_minuty = sum(w * minutes),
-        body_letos = sum(total_points),
         .groups  = "drop"
       )
   } else {
@@ -488,15 +482,15 @@ priprav <- function(RAW, par = PAR) {
   }
 
   # -------------------------------------------------------------------
-  # 6) PRIOR z 25/26 — složky na zápas
+  # 6) PRIOR z 25/26 — složky na zápas, s LETOŠNÍ pozicí z Tattica
   # -------------------------------------------------------------------
-  # Archiv je per ZÁPAS (ne per kolo), takže tady žádná aproximace není.
-  prior <- if (ma_hist) {
+  ma_mapu <- ma_hist && !is.null(RAW$mapa_hracu) && nrow(RAW$mapa_hracu) > 0
+  prior <- if (ma_mapu) {
     RAW$hist_kola |>
-      select(element, GW, pozice = position, any_of(c(STATY_BODY, "total_points"))) |>
-      filter(pozice %in% names(BODY_GOL)) |>
+      inner_join(RAW$mapa_hracu |> select(api_id, code = id), by = "api_id") |>
+      select(-any_of("pozice")) |>
+      inner_join(db_hraci |> select(code, pozice), by = "code") |>
       rozloz_body() |>
-      inner_join(RAW$hist_hraci |> select(element = id, code), by = "element") |>
       group_by(code) |>
       summarise(across(all_of(SLOZKY_HRAC), ~ mean(.x), .names = "p_{.col}"),
                 p_minuty = mean(minutes),
@@ -504,6 +498,8 @@ priprav <- function(RAW, par = PAR) {
   } else {
     tibble(code = integer(), p_n = integer())
   }
+  if (ma_hist && !ma_mapu)
+    zpravy <- c(zpravy, "History is loaded but players are not matched to it (data/mapa_hracu.rds missing) — re-run 04_update.R.")
 
   # Nováčci bez vlastní historie dostanou PRŮMĚR POZICE, ne nulu —
   # smršťování k nule je systematicky podceňovalo.
@@ -511,12 +507,12 @@ priprav <- function(RAW, par = PAR) {
   # z letošních (převedených na zápas). Bez obojího prior neexistuje
   # a w0 se nastaví na nulu, aby se nesmršťovalo k nule.
   zdroj_poz <- if (nrow(prior) > 0) {
-    prior |> select(code, starts_with("p_b_"), p_minuty)
+    prior |> select(code, starts_with("p_b_"), starts_with("p_r_"), p_minuty)
   } else if (nrow(akt) > 0 && "w_sum" %in% names(akt)) {
     akt |>
       filter(w_sum > 0) |>
-      mutate(across(c(starts_with("s_b_"), s_minuty), ~ .x / w_sum)) |>
-      select(code, starts_with("s_b_"), s_minuty) |>
+      mutate(across(c(starts_with("s_b_"), starts_with("s_r_"), s_minuty), ~ .x / w_sum)) |>
+      select(code, starts_with("s_b_"), starts_with("s_r_"), s_minuty) |>
       rename_with(~ str_replace(.x, "^s_", "p_"), -code)
   } else tibble(code = integer())
 
@@ -546,7 +542,7 @@ priprav <- function(RAW, par = PAR) {
     left_join(prior_poz, by = "pozice") |>
     mutate(
       kol     = coalesce(kol, 0L),
-      odehral = coalesce(odehral, 0L),
+      odehral = coalesce(odehral, 0),
       w_sum   = coalesce(w_sum, 0),
       ma_historii = !is.na(p_n),
       w0 = if (ma_prior)
@@ -556,10 +552,10 @@ priprav <- function(RAW, par = PAR) {
 
   # Fallback každé priorové složky na průměr pozice + smrštění.
   for (s in c(SLOZKY_HRAC, "minuty")) {
-    p_col  <- if (s == "minuty") "p_minuty" else paste0("p_", s)
+    p_col  <- paste0("p_", s)
     pp_col <- paste0(p_col, "_poz")
-    s_col  <- if (s == "minuty") "s_minuty" else paste0("s_", s)
-    e_col  <- if (s == "minuty") "e_minuty" else paste0("e_", s)
+    s_col  <- paste0("s_", s)
+    e_col  <- paste0("e_", s)
     if (!p_col  %in% names(pool)) pool[[p_col]]  <- NA_real_
     if (!pp_col %in% names(pool)) pool[[pp_col]] <- NA_real_
     if (!s_col  %in% names(pool)) pool[[s_col]]  <- 0
@@ -567,59 +563,54 @@ priprav <- function(RAW, par = PAR) {
     pool[[e_col]] <- smrst(pool[[s_col]], pool$w_sum, pool[[p_col]], pool$w0)
   }
 
-  liga_xgf_h <- mean(tym_metriky$xgf_h); liga_xgf_n <- mean(tym_metriky$xgf_n)
-  liga_xga_h <- mean(tym_metriky$xga_h); liga_xga_n <- mean(tym_metriky$xga_n)
+  liga_xgf_h <- mean(tym_metriky$xgf_h); liga_xgf_n <- mean(tym_metriky$xgf_n[tym_metriky$zapasu_n > 0])
+  liga_xga_h <- mean(tym_metriky$xga_h); liga_xga_n <- mean(tym_metriky$xga_n[tym_metriky$zapasu_n > 0])
 
   pool <- pool |>
     inner_join(tym_metriky, by = "tym") |>
     mutate(
       af_h = xgf_h / liga_xgf_h, af_n = xgf_n / liga_xgf_n,   # škála útoku
-      sf_h = xga_h / liga_xga_h, sf_n = xga_n / liga_xga_n,   # škála zákroků GK
+      sf_h = xga_h / liga_xga_h, sf_n = xga_n / liga_xga_n,   # škála penalt soupeře (chycené)
 
-      ck_h = unname(BODY_CISTE_K[pozice]) * pck_h ^ par$elasticita_ck,
-      ck_n = unname(BODY_CISTE_K[pozice]) * pck_n ^ par$elasticita_ck,
-      gc_h = if_else(pozice %in% c("GK", "DEF"), -egc_h, 0),
-      gc_n = if_else(pozice %in% c("GK", "DEF"), -egc_n, 0),
+      # čisté konto: body pozice × P(tým neinkasuje) × jak často hráč
+      # odehraje >= 45 min (podmínka Tattica)
+      ck_h = unname(BODY_CISTE_K[pozice]) * pck_h ^ par$elasticita_ck * e_r_45,
+      ck_n = unname(BODY_CISTE_K[pozice]) * pck_n ^ par$elasticita_ck * e_r_45,
+      # výhra: +1 × P(tým vyhraje) × jak často hráč nastoupí
+      vy_h = BODY_VYHRA * pvy_h * e_r_hral,
+      vy_n = BODY_VYHRA * pvy_n * e_r_hral,
 
       # body na ZÁPAS
-      zap_h = e_b_nastup + e_b_karty + e_b_vlastni + e_b_defcon + e_b_bonus +
-              ck_h + gc_h + (e_b_goly + e_b_asistence + e_b_penalty) * af_h +
-              e_b_zakroky * sf_h,
-      zap_n = e_b_nastup + e_b_karty + e_b_vlastni + e_b_defcon + e_b_bonus +
-              ck_n + gc_n + (e_b_goly + e_b_asistence + e_b_penalty) * af_n +
-              e_b_zakroky * sf_n,
+      zap_h = e_b_nastup + e_b_karty + ck_h + vy_h +
+              (e_b_goly + e_b_asistence + e_b_penalty) * af_h + e_b_chytane * sf_h,
+      zap_n = e_b_nastup + e_b_karty + ck_n + vy_n +
+              (e_b_goly + e_b_asistence + e_b_penalty) * af_n + e_b_chytane * sf_n,
 
       # body na KOLO = na zápas x počet zápasů v kole x p(nastoupí)
-      proj_h = zap_h * zapasu_h * p_hraje,
+      proj_h = zap_h * zapasu_h * p_hraje_h,
       proj_n = zap_n * zapasu_n * p_hraje,
       hodnota = if_else(cena > 0, proj_h / cena, 0),
       kod = as.character(code),
-      nedostupny = status != "a"
+      nedostupny = p_hraje <= 0
     ) |>
     filter(kol >= par$min_kol)
 
   # -------------------------------------------------------------------
-  # 8) Kontrola rozkladu bodů na letošních datech
+  # 8) Kontrola rozkladu bodů na letošních datech (po zápasech -> musí
+  #    sedět každý řádek, i ve dvojkolech)
   # -------------------------------------------------------------------
   kontrola <- if (nrow(zive) > 0) {
     k <- zive |>
-      inner_join(el |> transmute(element = id, tym_id = team,
-                                 pozice = unname(POZICE[as.character(element_type)])),
-                 by = "element") |>
-      filter(pozice %in% names(BODY_GOL)) |>
-      left_join(zapasu_v_kole, by = c("GW", "tym_id")) |>
+      inner_join(RAW$hraci |> select(id, pozice), by = "id") |>
       rozloz_body() |>
-      mutate(dvojkolo = coalesce(zapasu_kolo, 1L) > 1L,
-             residuum = total_points - body_slozky)
-    list(radku = nrow(k), sedi = sum(k$residuum == 0),
-         nesedi_dvojkolo = sum(k$residuum != 0 & k$dvojkolo),
-         nesedi_skutecne = sum(k$residuum != 0 & !k$dvojkolo))
-  } else list(radku = 0, sedi = 0, nesedi_dvojkolo = 0, nesedi_skutecne = 0)
+      mutate(residuum = points - body_slozky)
+    list(radku = nrow(k), sedi = sum(k$residuum == 0), nesedi = sum(k$residuum != 0))
+  } else list(radku = 0, sedi = 0, nesedi = 0)
 
-  if (kontrola$nesedi_skutecne > 0)
+  if (kontrola$nesedi > 0)
     zpravy <- c(zpravy, sprintf(
-      "Point breakdown does not match on %d rows outside double gameweeks — FPL probably changed the rules. Projections still use last season's constants.",
-      kontrola$nesedi_skutecne))
+      "Point breakdown does not match on %d rows — Tattico probably changed the scoring rules. Projections still use the old constants.",
+      kontrola$nesedi))
   if (!ma_hist)
     zpravy <- c(zpravy, "2025/26 data (hist_*.rds) missing — running on this season only, no prior.")
   if (length(novacci) > 0 && length(sestupujici) == 0)
@@ -633,6 +624,7 @@ priprav <- function(RAW, par = PAR) {
     bezici_kolo = bezici_kolo, uzaverka_pristi = uzaverka_pristi,
     uzaverka_bezici = uzaverka_bezici, stazeno = RAW$stazeno,
     w_minula = w_minula, ma_historii = ma_hist,
+    sparovano = if (ma_mapu) sum(db_hraci$code %in% RAW$mapa_hracu$id) else 0L,
     kontrola = kontrola, zpravy = zpravy,
     cena_log = RAW$cena_log, stav_log = RAW$stav_log
   )
@@ -743,14 +735,14 @@ xi_body <- function(poz, v) {
 # built from weighted points of the upcoming gameweeks), converted to points:
 # proj_h is a weighted AVERAGE per gameweek, so it is multiplied by the sum of
 # the horizon weights (`norma`). Only then is it comparable with the one-off
-# -4 for a hit.
+# -5 for a hit (Tattico).
 navrhni_prestupy <- function(kadr, pool, banka = 0, norma = 1, par = PAR) {
   poz <- kadr$pozice
   zaklad_n <- xi_body(poz, kadr$proj_n)
   zaklad_h <- xi_body(poz, kadr$proj_h)
   poc_klub <- kadr |> count(tym, name = "n_klub")
 
-  flag <- function(status, p) if_else(p < 1, sprintf(" · ⚠ %s %d%%", toupper(status), round(100 * p)), "")
+  flag <- function(status, p) { z <- priznak_txt(status, p); if_else(z == "", "", paste0(" · ⚠ ", z)) }
 
   map_dfr(seq_len(nrow(kadr)), function(i) {
     ven <- kadr[i, ]
@@ -760,7 +752,7 @@ navrhni_prestupy <- function(kadr, pool, banka = 0, norma = 1, par = PAR) {
 
     kand <- pool |>
       filter(pozice == ven$pozice, !code %in% kadr$code,
-             cena <= cena_ven + banka) |>
+             cena <= cena_ven + banka + 1e-9) |>
       left_join(poc_klub, by = "tym") |>
       mutate(n_klub = coalesce(n_klub, 0L)) |>
       # max 3 per club; an outgoing player from the same club frees the slot
@@ -850,7 +842,7 @@ ui <- fluidPage(
     .dataTables_wrapper{overflow-x:auto}
   "))),
 
-  titlePanel("Fantasy Premier League — decision aid"),
+  titlePanel("Tattico Fantasy Serie A — decision aid"),
 
   tabsetPanel(
     id = "taby",
@@ -896,11 +888,10 @@ ui <- fluidPage(
       helpText("Every legal 1-for-1 swap, ranked by the gain ", strong("over the whole horizon"),
                " (the next 5 gameweeks, nearer ones weighted more). The gain is the change in",
                " projected points of the best XI you could field, captain included — not the",
-               " difference between two players. Selling prices follow the FPL rule that only",
-               " half of a price rise is returned.",
+               " difference between two players. Tattico buys and sells at the current price.",
                tags$br(),
                tags$small(tags$b("Δ horizon"), " = gain in points over the horizon · ",
-                          tags$b("Δ hit"), " = same after the -4 point hit · ",
+                          tags$b("Δ hit"), " = same after the -5 point hit · ",
                           tags$b("Δ next GW"), " = for information only · ",
                           tags$b("Bank"), " = money left after the swap")),
       fluidRow(
@@ -931,8 +922,8 @@ ui <- fluidPage(
     ),
     tabPanel(
       "Injured", br(),
-      helpText("Players currently flagged by FPL as injured or doubtful, sorted by total",
-               "points scored this season."),
+      helpText("Players currently flagged by Tattico as injured, suspended or at risk of",
+               "suspension, sorted by total points scored this season."),
       DTOutput("zraneni_tbl")
     ),
     tabPanel(
@@ -955,7 +946,7 @@ server <- function(input, output, session) {
   })
 
   # --- player pool offered in the UI ---------------------------------
-  # Suggestions never include unavailable players (status != "a"); manual
+  # Suggestions never include unavailable players (p_hraje == 0); manual
   # search in each slot still covers the whole pool.
   volby <- reactive({
     d <- D(); req(d)
@@ -966,8 +957,7 @@ server <- function(input, output, session) {
   slot_map <- reactiveVal(NULL)          # named chr vector: slot -> kod (all 15)
   opt_rozpocet <- reactiveVal(NA_real_)  # budget the current squad was optimised for
 
-  priznak <- function(status, p) ifelse(status == "a" & p >= 1, "",
-                                        paste0(toupper(status), " ", round(100 * p), "%"))
+  priznak <- priznak_txt
 
   prirad_sloty <- function(kadr, zam) {
     out <- tibble(slot = SLOTY, pos = slot_poz(SLOTY), kod = NA_character_)
@@ -1303,12 +1293,12 @@ server <- function(input, output, session) {
   output$zraneni_tbl <- renderDT({
     d <- D(); req(d)
     z <- d$pool |>
-      filter(status %in% c("i", "d")) |>
+      filter(status != "fit") |>
       arrange(desc(coalesce(body_letos, 0)), hrac)
     validate(need(nrow(z) > 0, "Nobody is currently flagged as injured or doubtful."))
     z |>
       transmute(Player = hrac, Team = tym, Pos = pozice, `£` = cena,
-                Status = if_else(status == "i", "Injured", "Doubtful"),
+                Status = unname(STATUS_TXT[status]),
                 `Chance of playing` = ifelse(is.na(p_hraje), "", paste0(round(100 * p_hraje), "%")),
                 `Points` = coalesce(body_letos, 0),
                 News = zprava)
@@ -1322,28 +1312,32 @@ server <- function(input, output, session) {
     HTML(paste0("
 <h4>What this tool is</h4>
 <p>It estimates how many points each player is likely to score in the coming
-gameweeks, then picks the squad and starting eleven that maximise the total —
-subject to the real rules of the game (£100m budget, 2/5/5/3, at most three
-players from one club, captain scores double).</p>
+gameweeks of Tattico Fantasy Serie A, then picks the squad and starting eleven that
+maximise the total — subject to the real rules of the game (£100m budget, 2 GK / 5 DEF /
+5 MID / 3 FWD, at most three players from one club, at least three defenders and three
+midfielders in the XI, captain scores double).</p>
 <p>It is a <b>decision aid, not an oracle</b>. Treat the numbers as a starting
 point and override them whenever you know something the model doesn't.</p>
 
 <h4>How a player's score is estimated</h4>
 <ul>
 <li><b>The player's own form</b> — this season's points broken into components
-(appearance, goals, assists, bonus, DEFCON, saves…), with older gameweeks counting
-less (a gameweek from ", PAR$hl_kol, " gameweeks ago counts half as much as the latest one).</li>
+(start or substitute appearance, goals, assists, cards, penalties), with older gameweeks
+counting less (a gameweek from ", PAR$hl_kol, " gameweeks ago counts half as much as the
+latest one).</li>
 <li><b>Who he plays</b> — attacking components are scaled by the attacking strength
-of the team in that run of fixtures; clean sheets and the deduction for goals
-conceded come straight from the team's Poisson model (using the correct
-E[floor(GC/2)]), because they are team events.</li>
-<li><b>Availability</b> — the projection is multiplied by the probability of playing
-taken from the FPL status. A doubtful player drops down the list; he doesn't vanish.</li>
+of the team in that run of fixtures. Clean sheets and the +1 for a win are team events, so
+they come straight from the team's Poisson model, multiplied by how often the player is on
+the pitch: a clean sheet only counts after 45 minutes, a win only if he appeared.</li>
+<li><b>Availability</b> — injured and suspended players get zero; if Tattico gives a return
+date, they count again from the first gameweek after it. Suspension risk is ignored.</li>
 </ul>
 <p>Only ", d$akt_kolo, " gameweeks have been played, which is far too few to judge anyone
 on their own. So form is <b>blended with last season</b>: the prior's weight falls with the
-number of matches a player has played and is zero by match ", PAR$prior_konec, ". Players
-with no history are shrunk toward the average of their position.</p>
+number of matches a player has played and is zero by match ", PAR$prior_konec, ". Tattico
+did not exist last season, so last season's points are <b>rebuilt from match data with
+Tattico's rules</b> (", d$sparovano, " of today's players matched to it by name and club).
+Players with no history are shrunk toward the average of their position.</p>
 
 <h4>Team strength and promoted teams</h4>
 <p>A weighted Poisson model separates every club's attack from its defence and
@@ -1358,16 +1352,14 @@ an established club.</p>
 PAR$rozpad_kolo, "× as important as the one before): the best XI with captain is recomputed
 with the incoming and outgoing player, and the difference is converted to weighted horizon
 points. That makes it comparable with the one-off hit of -", PAR$cena_hitu, ". The gain for
-the next gameweek alone is shown for information. Build-from-scratch (a wildcard)
+the next gameweek alone is shown for information. Build-from-scratch (a Tactical Overhaul)
 maximises the same horizon projections.</p>
 
 <h4>What it deliberately ignores</h4>
 <ul>
-<li><b>Chips</b> (wildcard, free hit, triple captain, bench boost).</li>
+<li><b>Chips</b> (Tactical Overhaul, Underdog, Fortress, Total Football).</li>
 <li><b>Multi-period transfer planning</b> — suggestions are single swaps, not a five-week
 plan that banks free transfers.</li>
-<li><b>Purchase prices</b> — the app assumes you bought at the current price, so the
-real selling price of a player who has risen is lower than shown.</li>
 <li><b>Automatic substitutions</b> — the risk of not playing is only modelled by
 multiplying by the probability of playing.</li>
 <li><b>Rotation</b>, new managers, press-conference news.</li>
@@ -1385,9 +1377,8 @@ treat differences of a tenth of a point as noise.</p>
     HTML(sprintf(
       "<h4>Diagnostics</h4>
        <div class='box'><b>Point breakdown check (this season)</b><br>
-       %d of %d rows match. Mismatches from double gameweeks: %d (expected — /event/live sums
-       the statistics of both matches, so the 60-minute and DEFCON thresholds apply to the sum).
-       Real mismatches: <b>%d</b>.</div>
+       %d of %d player-match rows match Tattico's published points exactly.
+       Mismatches: <b>%d</b>.</div>
 
        <div class='box'><b>Prior from 2025/26</b><br>
        %s<br>
@@ -1398,8 +1389,8 @@ treat differences of a tenth of a point as noise.</p>
 
        <div class='box'><b>Promoted teams</b><br>
        %s</div>",
-      k$sedi, k$radku, k$nesedi_dvojkolo, k$nesedi_skutecne,
-      if (d$ma_historii) "Loaded from hist_*.rds." else
+      k$sedi, k$radku, k$nesedi,
+      if (d$ma_historii) sprintf("Loaded from hist_*.rds; %d players matched.", d$sparovano) else
         "<b>Missing</b> — running on this season only.",
       d$akt_kolo, d$w_minula, PAR$tym_konec,
       vaha_prioru(0, PAR$prior_start, PAR$prior_konec, PAR$prior_tvar),

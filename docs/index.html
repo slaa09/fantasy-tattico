@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>FPL Planner</title>
+<title>Tattico Planner</title>
 <style>
 :root{
   --bg:#f5f6f3; --card:#ffffff; --ink:#1b1f1c; --muted:#68706a; --line:#e2e5df;
@@ -117,12 +117,19 @@ tr.click{cursor:pointer}
 .filters{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:10px}
 .filters > *{flex:1 1 150px}
 .more{margin-top:10px}
+/* squad editor */
+.sq{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:4px 10px;margin:4px 0 10px}
+.sq .it{display:flex;align-items:center;gap:6px;padding:4px 0;border-bottom:1px solid var(--line);min-width:0}
+.sq .it .ps{font-size:11px;font-weight:700;color:var(--muted);width:30px;flex:0 0 auto}
+.sq .it .nm{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sq .it button{border:0;background:none;color:var(--neg);cursor:pointer;font:inherit;font-weight:700;padding:0 4px}
+code.url{font:12px ui-monospace,Menlo,monospace;background:var(--bg);border:1px solid var(--line);border-radius:5px;padding:1px 5px;word-break:break-all}
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
-    <h1>FPL Planner</h1>
+    <h1>Tattico Planner <small style="font-weight:400;font-size:14px;color:var(--muted)">Fantasy Serie A</small></h1>
     <div class="meta" id="meta">Loading model…</div>
   </header>
 
@@ -136,29 +143,37 @@ tr.click{cursor:pointer}
     <div class="grid">
       <div>
         <div class="card" id="load-card">
-          <h2>1 · Your team link</h2>
-          <input type="text" id="team-link" placeholder="https://fantasy.premierleague.com/entry/1234567/event/12" autocomplete="off">
-          <div class="sub" style="margin-top:4px">Open your team on the FPL website (“Points” page) and copy the address from the browser bar. Just the team ID number works too.</div>
+          <h2>1 · Your Tattico team</h2>
+          <label for="team-link">Link to your Points page</label>
+          <input type="text" id="team-link" placeholder="https://tattico.com/points/474/14" autocomplete="off">
+          <div class="sub" style="margin-top:4px">Open your team on tattico.com (the “Points” page) and copy the address from the browser bar. Just the team number works too. No phone at hand for this? Skip it and add your 15 players by hand below.</div>
 
           <div id="step2" hidden>
-            <h2 style="margin-top:16px">2 · Copy your team data</h2>
-            <p style="margin:0 0 8px">The FPL site does not let other websites read your team, so you have to carry it over by hand. It takes about 30 seconds:</p>
+            <h2 style="margin-top:16px">2 · Copy the page source</h2>
+            <p style="margin:0 0 8px">Tattico does not let other websites read your team, so you carry it over by hand. On a computer it takes about 30 seconds:</p>
             <ol class="steps">
-              <li><a class="btn ghost" id="api-link" target="_blank" rel="noopener">Open my team data ↗</a> — a page full of text opens in a new tab.</li>
-              <li>Click into that page, press <kbd>Ctrl</kbd>+<kbd>A</kbd> (Mac: <kbd>⌘</kbd>+<kbd>A</kbd>) to select everything, then <kbd>Ctrl</kbd>+<kbd>C</kbd> to copy.</li>
+              <li>Copy this address: <code class="url" id="src-url"></code> <button class="btn ghost" id="copy-src" type="button" style="padding:2px 10px">Copy</button><br>
+                  <span class="sub">Paste it into the address bar of a new tab and press Enter. Browsers do not let a page open it through a link.</span></li>
+              <li>A page full of code opens. Press <kbd>Ctrl</kbd>+<kbd>A</kbd> (Mac: <kbd>⌘</kbd>+<kbd>A</kbd>), then <kbd>Ctrl</kbd>+<kbd>C</kbd>.</li>
               <li>Come back here and paste it into the box below (<kbd>Ctrl</kbd>+<kbd>V</kbd>).</li>
             </ol>
-            <textarea id="picks-json" placeholder='Paste here — it starts with {"active_chip": …'></textarea>
+            <textarea id="page-src" placeholder="Paste here — it starts with <!DOCTYPE html>"></textarea>
             <details class="help">
               <summary>Trouble copying?</summary>
-              <p><b>Firefox</b> shows the data as a tree. Click <b>Raw Data</b> at the top, then <b>Copy</b>.</p>
-              <p><b>Phone</b>: on the data page, long-press any text, choose <b>Select all</b>, then <b>Copy</b>. On iPhone, if “Select all” is missing, drag the selection handles to the very end.</p>
-              <p><b>“Not found” / error page</b>: check the team ID. Brand-new teams have data only after their first deadline.</p>
-              <p>The data is public and contains no password; this page reads it in your browser and sends it nowhere.</p>
+              <p><b>Safari</b> shows page source only with the Develop menu on (Settings → Advanced → Show features for web developers), then Develop → Show Page Source.</p>
+              <p><b>Phone</b>: page source is not available. Add your players by hand below — it is remembered on this device.</p>
+              <p>Your Points page is public and contains no password; this page reads it in your browser and sends it nowhere.</p>
             </details>
           </div>
 
-          <div class="row" style="margin-top:14px" id="opts" hidden>
+          <h2 style="margin-top:16px">Squad <small id="sq-count"></small></h2>
+          <div class="sq" id="sq-list"></div>
+          <div class="row">
+            <div><label for="sq-add">Add a player</label><input type="search" id="sq-add" list="pl-names" placeholder="type a name, then pick it" autocomplete="off"></div>
+          </div>
+          <datalist id="pl-names"></datalist>
+
+          <div class="row" style="margin-top:14px" id="opts">
             <div><label for="ft">Free transfers</label><input type="number" id="ft" min="0" max="5" step="1" value="1"></div>
             <div><label for="bank">Bank (£m)</label><input type="number" id="bank" min="0" max="100" step="0.1" value="0"></div>
             <button class="btn ghost" id="forget" type="button">Forget my team</button>
@@ -185,7 +200,7 @@ tr.click{cursor:pointer}
             </div>
             <div class="tw"><table id="tr-tbl"></table></div>
             <button class="btn ghost more" id="tr-more" hidden>Show more</button>
-            <p class="sub" style="margin-top:10px">Every legal one-for-one swap within your bank and the 3-per-club limit. <b>Gain (horizon)</b> = change in the projected points of your best XI with captain over GW <span class="hz"></span>, nearer gameweeks weighted more; that is the sort order. <b>After −4</b> = same gain if the transfer costs a hit. Selling prices are taken as current prices — FPL actually refunds only half of a price rise, so a player who rose may sell for slightly less.</p>
+            <p class="sub" style="margin-top:10px">Every legal one-for-one swap within your bank and the 3-per-club limit. <b>Gain (horizon)</b> = change in the projected points of your best XI with captain over GW <span class="hz"></span>, nearer gameweeks weighted more; that is the sort order. <b>After −<span class="hit"></span></b> = same gain if the transfer costs a hit. Tattico buys and sells at the current price.</p>
           </div>
         </div>
       </div>
@@ -202,7 +217,7 @@ tr.click{cursor:pointer}
             <button aria-pressed="true" data-v="n">Next GW</button><button aria-pressed="false" data-v="h">Next <span class="hzn"></span> GWs</button>
           </div>
           <div class="tw"><table id="tm-tbl"></table></div>
-          <div class="sub" style="margin-top:6px">xGF = goals expected to score, xGA = to concede, per match. CS = clean-sheet chance. Horizon values are weighted averages.</div>
+          <div class="sub" style="margin-top:6px">xGF = goals expected to score, xGA = to concede, per match. CS = clean-sheet chance, Win = chance of winning (+1 for every player who appears). Horizon values are weighted averages.</div>
         </div>
       </aside>
     </div>
@@ -219,7 +234,7 @@ tr.click{cursor:pointer}
       </div>
       <div class="tw"><table id="pl-tbl"></table></div>
       <button class="btn ghost more" id="pl-more" hidden>Show more</button>
-      <p class="sub" style="margin-top:10px"><b>GW <span class="gw-next"></span></b> = projected points next gameweek (already multiplied by chance of playing and number of matches). <b>Horizon</b> = weighted average per gameweek over GW <span class="hz"></span>. <b>Mins</b> = expected minutes per match.</p>
+      <p class="sub" style="margin-top:10px"><b>GW <span class="gw-next"></span></b> = projected points next gameweek (already multiplied by chance of playing and number of matches). <b>Horizon</b> = weighted average per gameweek over GW <span class="hz"></span>. <b>Mins</b> = expected minutes per match. <b>Sel %</b> = share of Tattico managers who own the player.</p>
     </div>
   </section>
 </div>
@@ -238,10 +253,12 @@ const store = {
   del(k){ try { localStorage.removeItem(k); } catch {} }
 };
 
-let M, P, byId, squad = null;
+let M, P, byId, FORM = [];
+// squad: ids = the 15 players; starters/captain only when loaded from the Points page
+let squad = { ids: [], starters: null, captain: null, gw: null };
 const POS = ["GK", "DEF", "MID", "FWD"];
-const FORM = [];
-for (let d = 3; d <= 5; d++) for (let m = 2; m <= 5; m++) for (let f = 1; f <= 3; f++) if (d + m + f === 10) FORM.push([d, m, f]);
+// short display name: drop the first name ("Federico Dimarco" -> "Dimarco")
+const short = n => { const t = n.trim().split(/\s+/); return t.length > 1 ? t.slice(1).join(" ") : n; };
 
 /* ---------- best XI + captain (same as vyber_xi / xi_body in app.R) ---------- */
 function xiValue(pos, v){
@@ -304,46 +321,80 @@ function transfers(sq, bank){
 }
 
 /* ---------- rendering helpers ---------- */
-const flagTxt = p => p.status === "a" && p.p_play >= 1 ? "" :
-  ({d:"Doubtful", i:"Injured", s:"Suspended", u:"Unavailable", n:"Not in squad"}[p.status] || p.status.toUpperCase()) +
-  (p.p_play < 1 ? " " + Math.round(p.p_play * 100) + "%" : "");
+const ST = { injured: "Injured", suspended: "Suspended", suspension_risk: "Susp. risk" };
+const flagTxt = p => p.status === "fit" && p.p_play >= 1 ? "" :
+  (ST[p.status] || p.status) + (p.p_play < 1 ? " " + Math.round(p.p_play * 100) + "%" : "");
 
 function chip(p, badge){
   const fl = flagTxt(p);
-  return `<div class="pl${fl ? " flag" : ""}" title="${esc(p.full + (p.news ? " — " + p.news : ""))}">
+  return `<div class="pl${fl && p.p_play < 1 ? " flag" : ""}" title="${esc(p.name + (p.news ? " — " + p.news : ""))}">
     ${badge ? `<span class="badge">${badge}</span>` : ""}
-    <div class="n">${esc(p.name)}</div>
+    <div class="n">${esc(short(p.name))}</div>
     <div class="o">${esc(p.team)} · ${esc(p.opp)}</div>
     <div class="p">${f2(p.proj_n)}</div>
     ${fl ? `<div class="fl">${esc(fl)}</div>` : ""}</div>`;
 }
 
+function squadPlayers(){ return squad.ids.map(id => byId[id]).filter(Boolean); }
+
+function saveSquad(){ store.set("tattico_squad", JSON.stringify(squad)); }
+
+function renderEditor(){
+  const pl = squadPlayers();
+  const cnt = Object.fromEntries(POS.map(p => [p, pl.filter(x => x.pos === p).length]));
+  $("#sq-count").textContent = `${pl.length} / 15 · ` + POS.map(p => `${cnt[p]}/${M.squad[p]} ${p}`).join(" · ") +
+    ` · £${f1(pl.reduce((s, x) => s + x.price, 0))}m`;
+  $("#sq-list").innerHTML = pl.length ? [...pl].sort((a, b) => POS.indexOf(a.pos) - POS.indexOf(b.pos) || b.proj_h - a.proj_h)
+    .map(x => `<div class="it"><span class="ps">${x.pos}</span><span class="nm" title="${esc(x.name)}">${esc(x.name)} <span class="sub">${esc(x.team)} £${f1(x.price)}</span></span><button type="button" data-rm="${x.id}" title="Remove">✕</button></div>`).join("")
+    : `<div class="mut">No players yet — load your team above or add them one by one.</div>`;
+  $("#sq-add").disabled = pl.length >= 15;
+}
+
 function renderSquad(){
-  const r = bestXI(squad.players, "proj_n");
-  if (!r) { $("#load-msg").innerHTML = `<div class="err">Could not form a legal XI from this squad.</div>`; return; }
+  renderEditor();
+  const pl = squadPlayers();
+  const msgs = [];
+  const club = {}; pl.forEach(x => club[x.team] = (club[x.team] || 0) + 1);
+  const over = Object.entries(club).filter(([, n]) => n > M.max_club).map(([t]) => t);
+  if (pl.length && pl.length < 15) msgs.push(`The squad has ${pl.length} of 15 players — add the rest for complete transfer suggestions.`);
+  POS.forEach(p => { const n = pl.filter(x => x.pos === p).length; if (n > M.squad[p]) msgs.push(`Too many ${p}: ${n} (max ${M.squad[p]}).`); });
+  if (over.length) msgs.push(`More than ${M.max_club} players from ${over.join(", ")}.`);
+  const unav = pl.filter(x => !x.avail);
+  if (unav.length) msgs.push(`Unavailable: ${unav.map(x => x.name).join(", ")}.`);
+  $("#sq-msg") && $("#sq-msg").remove();
+  if (msgs.length) $("#load-msg").insertAdjacentHTML("afterend", `<div id="sq-msg">${msgs.map(n => `<div class="note">${esc(n)}</div>`).join("")}</div>`);
+
+  const r = pl.length ? bestXI(pl, "proj_n") : null;
+  $("#result").hidden = !r;
+  if (!r) return;
   $("#pitch").innerHTML = POS.map(p => `<div class="line">${
     r.xi.filter(x => x.pos === p).sort((a, b) => b.proj_n - a.proj_n)
         .map(x => chip(x, x === r.cap ? "C" : x === r.vice ? "V" : "")).join("")}</div>`).join("");
   $("#bench").innerHTML = r.bench.map(x => chip(x, "")).join("");
 
-  // what the user's current line-up would score (positions 1-11, their captain)
-  const cur = squad.picks.filter(k => k.position <= 11 && byId[k.element]);
-  let curPts = cur.reduce((s, k) => s + byId[k.element].proj_n, 0);
-  const cc = squad.picks.find(k => k.is_captain && byId[k.element]);
-  if (cc) curPts += byId[cc.element].proj_n;
-  const diff = r.value - curPts;
+  // the line-up as picked on Tattico (only known when loaded from the Points page)
+  let curTxt = "—";
+  if (squad.starters && squad.starters.length) {
+    const st = squad.starters.map(id => byId[id]).filter(Boolean);
+    let cur = st.reduce((s, x) => s + x.proj_n, 0);
+    if (squad.captain && byId[squad.captain] && squad.starters.includes(squad.captain)) cur += byId[squad.captain].proj_n;
+    const diff = r.value - cur;
+    curTxt = `${f1(cur)}${diff > 0.05 ? ` <small>+${f1(diff)} available</small>` : ""}`;
+  }
   $("#stats").innerHTML = `
     <div class="stat"><div class="k">Optimised XI, GW ${M.next_gw}</div><div class="v">${f1(r.value)} <small>pts</small></div></div>
-    <div class="stat"><div class="k">Your current XI as picked</div><div class="v">${f1(curPts)}${diff > 0.05 ? ` <small>+${f1(diff)} available</small>` : ""}</div></div>
-    <div class="stat"><div class="k">Captain / vice</div><div class="v" style="font-size:16px">${esc(r.cap.name)} / ${esc(r.vice.name)}</div></div>`;
+    <div class="stat"><div class="k">Your XI as picked${squad.gw ? " in GW " + squad.gw : ""}</div><div class="v">${curTxt}</div></div>
+    <div class="stat"><div class="k">Captain / vice</div><div class="v" style="font-size:16px">${esc(short(r.cap.name))} / ${esc(short(r.vice.name))}</div></div>`;
   renderTransfers();
 }
 
 let trLimit = 25, trPos = "";
 function renderTransfers(){
+  const pl = squadPlayers();
+  if (!pl.length) return;
   const ft = Math.max(0, parseInt($("#ft").value || "0", 10));
   const bank = Math.max(0, parseFloat($("#bank").value || "0"));
-  const all = transfers(squad.players, bank);
+  const all = transfers(pl, bank);
   const seen = new Set(), showAll = $("#tr-all").checked;
   const list = all.filter(t => (!trPos || t.out.pos === trPos) && (showAll || (!seen.has(t.inn.id) && seen.add(t.inn.id))));
   $("#tr-sub").textContent = `${all.length} found · ${ft} free`;
@@ -367,52 +418,73 @@ function renderTransfers(){
   $("#tr-more").textContent = `Show more (${list.length - trLimit} left)`;
 }
 
-/* ---------- loading the user's team ---------- */
+/* ---------- loading the user's team from the Tattico Points page ---------- */
 function teamId(s){
   s = (s || "").trim();
-  const m = s.match(/entry\/(\d+)/) || s.match(/^(\d{1,10})$/);
+  const m = s.match(/points\/(\d+)/) || s.match(/^(\d{1,10})$/);
   return m ? m[1] : null;
 }
-const picksGw = () => M.next_gw - 1;
+const srcUrl = id => `view-source:https://tattico.com/points/${id}`;
 
 function onLink(){
   const id = teamId($("#team-link").value);
   $("#step2").hidden = !id;
   if (id) {
-    $("#api-link").href = `https://fantasy.premierleague.com/api/entry/${id}/event/${picksGw()}/picks/`;
-    store.set("fpl_team_link", $("#team-link").value.trim());
+    $("#src-url").textContent = srcUrl(id);
+    store.set("tattico_team_link", $("#team-link").value.trim());
   }
 }
 
-function loadPicks(text, fromStore){
+// Reads one JSON array starting at s[i] === "[" (string-aware bracket matching).
+function readArray(s, i){
+  let depth = 0, inStr = false;
+  for (let j = i; j < s.length; j++) {
+    const c = s[j];
+    if (inStr) { if (c === "\\") j++; else if (c === '"') inStr = false; continue; }
+    if (c === '"') inStr = true;
+    else if (c === "[") depth++;
+    else if (c === "]" && --depth === 0) return { arr: JSON.parse(s.slice(i, j + 1)), end: j + 1 };
+  }
+  throw new Error("unterminated");
+}
+
+// The Points page renders the team through Alpine: x-data="pointsPage([starters], [bench], captainId, vcId)"
+function parseSource(text){
+  const t = text.replace(/&quot;/g, '"').replace(/&#039;/g, "'").replace(/&amp;/g, "&");
+  const i = t.indexOf("pointsPage(");
+  if (i < 0) return null;
+  const a = t.indexOf("[", i);
+  const r1 = readArray(t, a);
+  const r2 = readArray(t, t.indexOf("[", r1.end));
+  const tail = t.slice(r2.end, r2.end + 80).match(/^\s*,\s*(\d+|null)\s*,\s*(\d+|null)/);
+  const gw = (t.match(/tattico\.com\/points\/\d+\/(\d+)/) || [])[1];
+  return {
+    starters: r1.arr.map(x => x.id), bench: r2.arr.map(x => x.id),
+    captain: tail && tail[1] !== "null" ? +tail[1] : null,
+    gw: gw ? +gw : null
+  };
+}
+
+function loadSource(text){
   const msg = $("#load-msg");
   text = (text || "").trim();
   if (!text) { msg.innerHTML = ""; return; }
-  let j;
-  try { j = JSON.parse(text); } catch {
-    msg.innerHTML = `<div class="err">That doesn't look like the team data. Make sure you copied the whole page (Ctrl+A first) — it should start with <code>{"active_chip"</code>.</div>`;
+  let r = null;
+  try { r = parseSource(text); } catch { r = null; }
+  if (!r || r.starters.length + r.bench.length < 11) {
+    msg.innerHTML = `<div class="err">That doesn't look like the source of a Tattico Points page. Make sure you opened the <code>view-source:</code> address and copied everything (Ctrl+A first).</div>`;
     return;
   }
-  if (!j || !Array.isArray(j.picks) || j.picks.length !== 15) {
-    msg.innerHTML = `<div class="err">${j && j.detail ? "FPL says: " + esc(j.detail) + " — check the team ID." : "The data has no 15-player squad in it."}</div>`;
-    return;
-  }
-  const players = j.picks.map(k => byId[k.element]).filter(Boolean);
-  const missing = j.picks.length - players.length;
-  const gw = j.entry_history?.event;
-  squad = { players, picks: j.picks, chip: j.active_chip };
-  if (j.entry_history && typeof j.entry_history.bank === "number" && !fromStore)
-    $("#bank").value = (j.entry_history.bank / 10).toFixed(1);
-  if (fromStore) { const b = store.get("fpl_bank"); if (b !== null) $("#bank").value = b; const f = store.get("fpl_ft"); if (f !== null) $("#ft").value = f; }
-  store.set("fpl_picks", text); store.set("fpl_bank", $("#bank").value);
-  $("#opts").hidden = false; $("#result").hidden = false;
+  const ids = [...r.starters, ...r.bench];
+  const missing = ids.filter(id => !byId[id]);
+  squad = { ids: ids.filter(id => byId[id]), starters: r.starters, captain: r.captain, gw: r.gw };
+  saveSquad();
   const notes = [];
-  if (missing) notes.push(`${missing} of your players are not in the model's player list and were left out.`);
-  if (gw && gw < picksGw()) notes.push(`This is your squad from GW ${gw}. Paste fresh data to include later transfers.`);
-  if (j.active_chip === "freehit") notes.push("You played Free Hit in that gameweek — your real squad reverts next week.");
-  msg.innerHTML = `<div class="ok">Loaded squad from GW ${gw ?? "?"} · bank £${f1(+$("#bank").value)}${fromStore ? " · remembered from your last visit" : ""}. Transfers you made after that deadline are not included.</div>` +
+  if (missing.length) notes.push(`${missing.length} of your players are not in the model's player list (left Serie A?) and were left out.`);
+  if (r.gw && r.gw < M.next_gw) notes.push(`This is your squad from GW ${r.gw}. Transfers made after that deadline are not in it — fix them in the list below.`);
+  msg.innerHTML = `<div class="ok">Loaded ${squad.ids.length} players${r.gw ? " from GW " + r.gw : ""}. Enter your bank and free transfers below — the Points page does not show them.</div>` +
     notes.map(n => `<div class="note">${esc(n)}</div>`).join("");
-  if (!fromStore) $("#picks-json").value = "";
+  $("#page-src").value = "";
   renderSquad();
 }
 
@@ -429,27 +501,28 @@ function renderFixtures(){
 let tmMode = "n", tmSort = "diff";
 function renderTeams(){
   const k = tmMode;
-  const key = { diff: t => t["xgf_" + k] - t["xga_" + k], xgf: t => t["xgf_" + k], xga: t => -t["xga_" + k], cs: t => t["cs_" + k] }[tmSort];
+  const key = { diff: t => t["xgf_" + k] - t["xga_" + k], xgf: t => t["xgf_" + k], xga: t => -t["xga_" + k],
+                cs: t => t["cs_" + k], win: t => t["win_" + k] }[tmSort];
   const rows = [...M._teams].sort((a, b) => key(b) - key(a));
   const th = (id, lbl) => `<th class="num sort${tmSort === id ? " on" : ""}" data-s="${id}">${lbl}</th>`;
-  $("#tm-tbl").innerHTML = `<thead><tr><th>Team</th>${k === "n" ? "<th>Opp</th>" : ""}${th("xgf", "xGF")}${th("xga", "xGA")}${th("cs", "CS")}</tr></thead><tbody>${
+  $("#tm-tbl").innerHTML = `<thead><tr><th>Team</th>${k === "n" ? "<th>Opp</th>" : ""}${th("xgf", "xGF")}${th("xga", "xGA")}${th("cs", "CS")}${th("win", "Win")}</tr></thead><tbody>${
     rows.map(t => `<tr><td title="${esc(t.name)}"><b>${esc(t.team)}</b></td>${k === "n" ? `<td class="sub">${esc(t.opp)}</td>` : ""}
-      <td class="num">${f2(t["xgf_" + k])}</td><td class="num">${f2(t["xga_" + k])}</td><td class="num">${Math.round(t["cs_" + k] * 100)}%</td></tr>`).join("")}</tbody>`;
+      <td class="num">${f2(t["xgf_" + k])}</td><td class="num">${f2(t["xga_" + k])}</td><td class="num">${Math.round(t["cs_" + k] * 100)}%</td><td class="num">${Math.round(t["win_" + k] * 100)}%</td></tr>`).join("")}</tbody>`;
 }
 
 /* ---------- all players tab ---------- */
 let plLimit = 100, plSort = "proj_n";
+const norm = s => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 function renderPlayers(){
-  const q = $("#pl-q").value.trim().toLowerCase(), pos = $("#pl-pos").value, tm = $("#pl-team").value;
+  const q = $("#pl-q").value.trim(), pos = $("#pl-pos").value, tm = $("#pl-team").value;
   const mx = parseFloat($("#pl-max").value);
-  const norm = s => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
   const qn = norm(q);
   const list = P.filter(p => (!pos || p.pos === pos) && (!tm || p.team === tm) && (isNaN(mx) || p.price <= mx + 1e-9) &&
-                             (!qn || norm(p.name).includes(qn) || norm(p.full).includes(qn)))
+                             (!qn || norm(p.name).includes(qn)))
                 .sort((a, b) => b[plSort] - a[plSort]);
   const th = (id, lbl) => `<th class="num sort${plSort === id ? " on" : ""}" data-s="${id}">${lbl}</th>`;
   $("#pl-tbl").innerHTML = `<thead><tr><th>#</th><th>Player</th><th>Team</th><th>Pos</th>${th("price", "£m")}<th>Next</th>${th("proj_n", "GW " + M.next_gw)}${th("proj_h", "Horizon")}${th("mins", "Mins")}${th("pts", "Pts")}${th("sel", "Sel %")}<th>Status</th></tr></thead><tbody>${
-    list.slice(0, plLimit).map((p, i) => `<tr><td class="mut">${i + 1}</td><td title="${esc(p.full)}"><b>${esc(p.name)}</b></td><td>${esc(p.team)}</td><td>${p.pos}</td>
+    list.slice(0, plLimit).map((p, i) => `<tr><td class="mut">${i + 1}</td><td><b>${esc(p.name)}</b></td><td>${esc(p.team)}</td><td>${p.pos}</td>
       <td class="num">${f1(p.price)}</td><td class="sub">${esc(p.opp)}</td><td class="num"><b>${f2(p.proj_n)}</b></td><td class="num">${f2(p.proj_h)}</td>
       <td class="num">${p.mins}</td><td class="num">${p.pts}</td><td class="num">${p.sel ?? ""}</td>
       <td class="sub" title="${esc(p.news)}">${esc(flagTxt(p))}</td></tr>`).join("")}</tbody>`;
@@ -477,6 +550,8 @@ function untilTxt(iso){
   return "in " + (d ? d + " d " : "") + h + " h " + (d ? "" : m + " min");
 }
 
+const optLabel = p => `${p.name} · ${p.team} · ${p.pos} · £${f1(p.price)}`;
+
 async function init(){
   let data;
   try {
@@ -487,15 +562,20 @@ async function init(){
     $("#meta").innerHTML = `<span class="err">Could not load the model data (data.json).</span>`; return;
   }
   M = data.meta; P = data.players; M._fx = data.fixtures; M._teams = data.teams;
+  FORM = M.formations;
   byId = Object.fromEntries(P.map(p => [p.id, p]));
 
   document.querySelectorAll(".gw-next").forEach(e => e.textContent = M.next_gw);
   document.querySelectorAll(".hz").forEach(e => e.textContent = M.horizon_gws.join("–"));
   document.querySelectorAll(".hzn").forEach(e => e.textContent = M.horizon);
-  $("#meta").innerHTML = `Projections for <b>GW ${M.next_gw}</b> · deadline <b>${fmtTime(M.deadline)}</b> (${untilTxt(M.deadline)}) · model uses data through GW ${M.last_gw}, updated ${fmtTime(M.data_from)}` +
+  document.querySelectorAll(".hit").forEach(e => e.textContent = M.hit);
+  $("#meta").innerHTML = `Projections for <b>GW ${M.next_gw}</b> · deadline <b>${fmtTime(M.deadline)}</b> (${untilTxt(M.deadline)}) · model uses data through GW ${M.running_gw ?? M.last_gw}, updated ${fmtTime(M.data_from)}` +
     (M.warnings.length ? `<div class="note">${M.warnings.map(esc).join("<br>")}</div>` : "");
 
   [...new Set(P.map(p => p.team))].sort().forEach(t => $("#pl-team").insertAdjacentHTML("beforeend", `<option>${esc(t)}</option>`));
+  const byLabel = {};
+  $("#pl-names").innerHTML = [...P].sort((a, b) => a.name.localeCompare(b.name))
+    .map(p => { byLabel[optLabel(p)] = p.id; return `<option value="${esc(optLabel(p))}">`; }).join("");
 
   document.querySelectorAll(".tabs button").forEach(b => b.addEventListener("click", () => {
     document.querySelectorAll(".tabs button").forEach(x => x.setAttribute("aria-selected", x === b));
@@ -504,13 +584,35 @@ async function init(){
   }));
 
   $("#team-link").addEventListener("input", onLink);
-  $("#picks-json").addEventListener("input", e => loadPicks(e.target.value, false));
-  $("#ft").addEventListener("input", () => { store.set("fpl_ft", $("#ft").value); squad && renderTransfers(); });
-  $("#bank").addEventListener("input", () => { store.set("fpl_bank", $("#bank").value); squad && renderTransfers(); });
+  $("#copy-src").addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText($("#src-url").textContent); $("#copy-src").textContent = "Copied"; }
+    catch { $("#copy-src").textContent = "Select it by hand"; }
+    setTimeout(() => $("#copy-src").textContent = "Copy", 1800);
+  });
+  $("#page-src").addEventListener("input", e => loadSource(e.target.value));
+  $("#sq-add").addEventListener("input", e => {
+    const id = byLabel[e.target.value];
+    if (!id) return;
+    if (!squad.ids.includes(id) && squad.ids.length < 15) {
+      squad.ids.push(id);
+      if (squad.starters) { squad.starters = null; squad.captain = null; }   // edited: Tattico's line-up no longer applies
+      saveSquad(); renderSquad();
+    }
+    e.target.value = "";
+  });
+  $("#sq-list").addEventListener("click", e => {
+    const b = e.target.closest("button[data-rm]"); if (!b) return;
+    squad.ids = squad.ids.filter(id => id !== +b.dataset.rm);
+    if (squad.starters) { squad.starters = null; squad.captain = null; }
+    saveSquad(); renderSquad();
+  });
+  $("#ft").addEventListener("input", () => { store.set("tattico_ft", $("#ft").value); renderTransfers(); });
+  $("#bank").addEventListener("input", () => { store.set("tattico_bank", $("#bank").value); renderTransfers(); });
   $("#forget").addEventListener("click", () => {
-    ["fpl_picks", "fpl_bank", "fpl_ft", "fpl_team_link"].forEach(store.del);
-    squad = null; $("#result").hidden = true; $("#opts").hidden = true; $("#load-msg").innerHTML = "";
-    $("#team-link").value = ""; onLink();
+    ["tattico_squad", "tattico_bank", "tattico_ft", "tattico_team_link"].forEach(store.del);
+    squad = { ids: [], starters: null, captain: null, gw: null };
+    $("#load-msg").innerHTML = ""; $("#team-link").value = ""; $("#bank").value = 0; $("#ft").value = 1;
+    onLink(); renderSquad();
   });
   $("#tr-more").addEventListener("click", () => { trLimit += 25; renderTransfers(); });
   seg($("#tr-pos"), v => { trPos = v; trLimit = 25; renderTransfers(); });
@@ -523,10 +625,13 @@ async function init(){
 
   renderFixtures(); renderTeams(); renderPlayers();
 
-  const link = store.get("fpl_team_link");
+  const link = store.get("tattico_team_link");
   if (link) { $("#team-link").value = link; onLink(); }
-  const saved = store.get("fpl_picks");
-  if (saved) loadPicks(saved, true);
+  const b = store.get("tattico_bank"); if (b !== null) $("#bank").value = b;
+  const f = store.get("tattico_ft"); if (f !== null) $("#ft").value = f;
+  try { const s = JSON.parse(store.get("tattico_squad") || "null"); if (s && Array.isArray(s.ids)) squad = s; } catch {}
+  if (squad.ids.length) $("#load-msg").innerHTML = `<div class="ok">Squad remembered from your last visit.</div>`;
+  renderSquad();
 }
 init();
 </script>

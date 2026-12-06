@@ -1,7 +1,7 @@
-# Jednorázová kontrola a instalace balíčků pro FPL projekt
+# Jednorázová kontrola a instalace balíčků pro Tattico projekt
 potreba <- c("shiny", "dplyr", "tidyr", "purrr", "readr", "tibble", "stringr",
-             "jsonlite", "httr2", "DT", "ompr", "ompr.roi", "ROI",
-             "ROI.plugin.glpk", "lubridate")
+             "stringi", "jsonlite", "httr2", "xml2", "DT", "ompr", "ompr.roi",
+             "ROI", "ROI.plugin.glpk", "lubridate")
 chybi <- setdiff(potreba, rownames(installed.packages()))
 if (length(chybi)) {
   message("Instaluji: ", paste(chybi, collapse = ", "))
