@@ -5,8 +5,8 @@ síla týmů (xG / xGA, šance na čisté konto a výhru) a doporučení sestavy
 a přestupů. Obdoba projektu fantasy-pl, jen s daty a pravidly Tattica.
 
 - **Web (GitHub Pages):** statická stránka v `docs/`, čte předpočítaný
-  `docs/data.json`. Tým se načte ze zdrojového kódu stránky *Points* na
-  Tatticu (`view-source:https://tattico.com/points/<ID>`), nebo se poskládá
+  `docs/data.json`. Tým se načte ze zkopírovaného textu stránky *Points* na
+  Tatticu (`https://tattico.com/points/<ID>`), nebo se poskládá
   ručně (funguje i na telefonu).
 - **Shiny appka:** `scripty/app.R` (plná verze s ručním skládáním kádru).
 

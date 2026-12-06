@@ -151,19 +151,19 @@ input.good{border-color:var(--accent)}
           <div class="sub" style="margin-top:4px">Open your team on tattico.com (the “Points” page) and copy the address from the browser bar. Just the team number works too. No phone at hand for this? Skip it and add your 15 players by hand below.</div>
 
           <div id="step2" hidden>
-            <h2 style="margin-top:16px">2 · Copy the page source</h2>
-            <p style="margin:0 0 8px">Tattico does not let other websites read your team, so you carry it over by hand. On a computer it takes about 30 seconds:</p>
+            <h2 style="margin-top:16px">2 · Copy your team</h2>
+            <p style="margin:0 0 8px">Tattico does not let other websites read your team, so you have to carry it over by hand. It takes about 30 seconds:</p>
             <ol class="steps">
-              <li><a class="btn ghost" id="pts-link" target="_blank" rel="noopener">Open my Points page ↗</a> — your team opens in a new tab.</li>
-              <li>There press <kbd>Ctrl</kbd>+<kbd>U</kbd> (Mac: <kbd>⌥</kbd>+<kbd>⌘</kbd>+<kbd>U</kbd>) to show the page source — a page full of code. Click into it, press <kbd>Ctrl</kbd>+<kbd>A</kbd> (Mac: <kbd>⌘</kbd>+<kbd>A</kbd>) to select everything, then <kbd>Ctrl</kbd>+<kbd>C</kbd> to copy.</li>
+              <li><a class="btn ghost" id="pts-link" target="_blank" rel="noopener">Open my team page ↗</a> — your Tattico Points page opens in a new tab.</li>
+              <li>Click into that page, press <kbd>Ctrl</kbd>+<kbd>A</kbd> (Mac: <kbd>⌘</kbd>+<kbd>A</kbd>) to select everything, then <kbd>Ctrl</kbd>+<kbd>C</kbd> to copy.</li>
               <li>Come back here and paste it into the box below (<kbd>Ctrl</kbd>+<kbd>V</kbd>).</li>
             </ol>
-            <textarea id="page-src" placeholder="Paste here — it starts with <!DOCTYPE html>"></textarea>
+            <textarea id="page-src" placeholder="Paste here — the whole text of your Points page"></textarea>
             <details class="help">
               <summary>Trouble copying?</summary>
-              <p><b>Ctrl+U does nothing</b>: right-click anywhere on the Points page and choose <b>View page source</b>. Browsers don't let other sites link straight to the source, hence this extra step.</p>
-              <p><b>Safari</b> shows page source only with the Develop menu on (Settings → Advanced → Show features for web developers), then Develop → Show Page Source.</p>
-              <p><b>Phone</b>: page source is not available — enter your 15 players manually below.</p>
+              <p><b>Phone</b>: on your Points page, long-press any text, choose <b>Select all</b>, then <b>Copy</b>. On iPhone, if “Select all” is missing, drag the selection handles to the very end.</p>
+              <p><b>A player is wrong or missing</b>: the Points page shows only surnames. When two players at the same position share one, the page picks by ownership (copied from a computer it is exact, from a phone the more-owned player is assumed). Fix it in “enter your 15 players manually” below.</p>
+              <p><b>Page source works too</b>: on the Points page press <kbd>Ctrl</kbd>+<kbd>U</kbd>, then copy and paste that — it identifies every player exactly.</p>
               <p>Your Points page is public and contains no password; this page reads it in your browser and sends it nowhere.</p>
             </details>
           </div>
@@ -526,21 +526,82 @@ function parseSource(text){
   };
 }
 
+// Text copied from the rendered Points page (Ctrl+A, Ctrl+C). It contains the
+// line-up counts ("GK 1", "DEF 5", …), then for every starter an "i" marker
+// ("iC" captain, "iV" vice), the SURNAME (Tattico shows the last word of the
+// name), "N pts" and — on a computer, not on a phone — ownership and captaincy %.
+// After "BENCH" each player is preceded by his position.
+const lastWord = n => n.trim().split(" ").pop();
+function parseCopied(text){
+  const L = text.replace(/\u00a0/g, " ").split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+  const k = L.findIndex((x, i) => /^GK \d+$/.test(x) && /^DEF \d+$/.test(L[i + 1] || "") &&
+                                 /^MID \d+$/.test(L[i + 2] || "") && /^FWD \d+$/.test(L[i + 3] || ""));
+  if (k < 0) return null;
+  const order = [];
+  POS.forEach((p, j) => { for (let n = +L[k + j].split(" ")[1]; n > 0; n--) order.push(p); });
+  const gw = (text.match(/GAMEWEEK (\d+) FIXTURES/i) || text.match(/Gameweek (\d+)/) || [])[1];
+  const out = [];
+  let bench = false, benchPos = null;
+  for (let i = k + 4; i < L.length && out.length < 15; i++) {
+    const x = L[i];
+    if (x === "BENCH") { bench = true; continue; }
+    if (/^GAMEWEEK \d+ FIXTURES$/i.test(x)) break;
+    if (bench && POS.includes(x)) { benchPos = x; continue; }
+    if (!/^-?\d+ pts$/.test(x) || i < 1) continue;
+    const name = L[i - 1], mark = (L[i - 2] || "").match(/^i([CV]*)$/);
+    const own = /^[\d.]+%$/.test(L[i + 1] || "") ? parseFloat(L[i + 1]) : null;
+    const pos = bench ? benchPos : order[out.length];
+    if (!pos) continue;
+    out.push({ name, pos, own, starter: !bench, cap: !!mark && mark[1].includes("C") });
+  }
+  return out.length >= 11 ? { rows: out, gw: gw ? +gw : null } : null;
+}
+
+// Surname + position -> player id. Ties are broken by ownership (exact when the
+// copy came from a computer); without it the most-owned player is assumed.
+function matchCopied(rows){
+  const used = new Set(), ids = [], unsure = [], unknown = [];
+  for (const r of rows) {
+    const n = norm(r.name);
+    let c = P.filter(p => p.pos === r.pos && !used.has(p.id) && norm(lastWord(p.name)) === n);
+    if (!c.length) c = P.filter(p => p.pos === r.pos && !used.has(p.id) && norm(p.name).includes(n));
+    if (!c.length) { unknown.push(r.name); ids.push(null); continue; }
+    if (r.own !== null) c.sort((a, b) => Math.abs((a.sel ?? 0) - r.own) - Math.abs((b.sel ?? 0) - r.own));
+    else c.sort((a, b) => (b.sel ?? 0) - (a.sel ?? 0));
+    if (c.length > 1 && (r.own === null || Math.abs((c[0].sel ?? 0) - r.own) === Math.abs((c[1].sel ?? 0) - r.own)))
+      unsure.push(`${c[0].name} (${c[0].team})`);
+    used.add(c[0].id); ids.push(c[0].id);
+  }
+  return { ids, unsure, unknown };
+}
+
 function loadSource(text){
   const msg = $("#load-msg");
   text = (text || "").trim();
   if (!text) { msg.innerHTML = ""; return; }
-  let r = null;
+  let r = null, extra = [];
   try { r = parseSource(text); } catch { r = null; }
+  if (!r) {
+    const c = parseCopied(text);
+    if (c) {
+      const m = matchCopied(c.rows);
+      const st = c.rows.map((x, i) => x.starter ? m.ids[i] : null).filter(Boolean);
+      const bn = c.rows.map((x, i) => !x.starter ? m.ids[i] : null).filter(Boolean);
+      const ci = c.rows.findIndex(x => x.cap);
+      r = { starters: st, bench: bn, captain: ci >= 0 ? m.ids[ci] : null, gw: c.gw };
+      if (m.unknown.length) extra.push(`Not recognised: ${m.unknown.join(", ")} — add them in “enter your 15 players manually” below.`);
+      if (m.unsure.length) extra.push(`Surname shared with another player, check: ${m.unsure.join(", ")}.`);
+    }
+  }
   if (!r || r.starters.length + r.bench.length < 11) {
-    msg.innerHTML = `<div class="err">That doesn't look like the source of a Tattico Points page. Make sure you copied the page <b>source</b> (Ctrl+U on the Points page), and all of it (Ctrl+A first).</div>`;
+    msg.innerHTML = `<div class="err">That doesn't look like your Tattico Points page. Make sure you copied the whole page (Ctrl+A first).</div>`;
     return;
   }
   const ids = [...r.starters, ...r.bench];
   const missing = ids.filter(id => !byId[id]);
   squad = { ids: ids.filter(id => byId[id]), starters: r.starters, captain: r.captain, gw: r.gw };
   saveSquad();
-  const notes = [];
+  const notes = [...extra];
   if (missing.length) notes.push(`${missing.length} of your players are not in the model's player list (left Serie A?) and were left out.`);
   fillManual(squad.ids);
   $("#manual-status").innerHTML += " · filled in from your loaded team";
