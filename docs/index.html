@@ -146,18 +146,14 @@ input.good{border-color:var(--accent)}
       <div>
         <div class="card" id="load-card">
           <h2>1 · Your Tattico team</h2>
-          <label for="team-link">Link to your Points page</label>
-          <input type="text" id="team-link" placeholder="https://tattico.com/points/474/14" autocomplete="off">
-          <div class="sub" style="margin-top:4px">Open your team on tattico.com (the “Points” page) and copy the address from the browser bar. Just the team number works too. No phone at hand for this? Skip it and add your 15 players by hand below.</div>
-
-          <div id="step2" hidden>
-            <h2 style="margin-top:16px">2 · Copy your team</h2>
-            <p style="margin:0 0 8px">Tattico does not let other websites read your team, so you have to carry it over by hand. It takes about 30 seconds:</p>
-            <ol class="steps">
-              <li><a class="btn ghost" id="pts-link" target="_blank" rel="noopener">Open my team page ↗</a> — your Tattico Points page opens in a new tab.</li>
-              <li>Click into that page, press <kbd>Ctrl</kbd>+<kbd>A</kbd> (Mac: <kbd>⌘</kbd>+<kbd>A</kbd>) to select everything, then <kbd>Ctrl</kbd>+<kbd>C</kbd> to copy.</li>
-              <li>Come back here and paste it into the box below (<kbd>Ctrl</kbd>+<kbd>V</kbd>).</li>
-            </ol>
+          <p style="margin:0 0 8px">Tattico does not let other websites read your team, so you have to carry it over by hand. It takes about 30 seconds:</p>
+          <ol class="steps">
+            <li>On <a href="https://tattico.com" target="_blank" rel="noopener">tattico.com</a> open your team and go to the <b>Points</b> page.</li>
+            <li>Select everything on that page: <kbd>Ctrl</kbd>+<kbd>A</kbd> (Mac: <kbd>⌘</kbd>+<kbd>A</kbd>), then copy it: <kbd>Ctrl</kbd>+<kbd>C</kbd> (Mac: <kbd>⌘</kbd>+<kbd>C</kbd>).</li>
+            <li>Come back here and paste it into the box below: <kbd>Ctrl</kbd>+<kbd>V</kbd> (Mac: <kbd>⌘</kbd>+<kbd>V</kbd>).</li>
+          </ol>
+          <div class="sub" style="margin:0 0 8px">No phone at hand for this? Skip it and add your 15 players by hand below.</div>
+          <div id="step2">
             <textarea id="page-src" placeholder="Paste here — the whole text of your Points page"></textarea>
             <details class="help">
               <summary>Trouble copying?</summary>
@@ -480,22 +476,6 @@ function renderTransfers(){
 }
 
 /* ---------- loading the user's team from the Tattico Points page ---------- */
-function teamId(s){
-  s = (s || "").trim();
-  const m = s.match(/points\/(\d+)/) || s.match(/^(\d{1,10})$/);
-  return m ? m[1] : null;
-}
-const ptsUrl = id => `https://tattico.com/points/${id}`;
-
-function onLink(){
-  const id = teamId($("#team-link").value);
-  $("#step2").hidden = !id;
-  if (id) {
-    $("#pts-link").href = ptsUrl(id);
-    store.set("tattico_team_link", $("#team-link").value.trim());
-  }
-}
-
 // Reads one JSON array starting at s[i] === "[" (string-aware bracket matching).
 function readArray(s, i){
   let depth = 0, inStr = false;
@@ -701,7 +681,6 @@ async function init(){
     $("#tab-players").hidden = b.dataset.tab !== "players";
   }));
 
-  $("#team-link").addEventListener("input", onLink);
   $("#page-src").addEventListener("input", e => loadSource(e.target.value));
   $("#manual-slots").addEventListener("change", onManual);
   $("#manual-slots").addEventListener("input", e => { if (labelToId[e.target.value] !== undefined) onManual(); else checkManual(); });
@@ -709,11 +688,11 @@ async function init(){
   $("#ft").addEventListener("input", () => { store.set("tattico_ft", $("#ft").value); renderTransfers(); });
   $("#bank").addEventListener("input", () => { store.set("tattico_bank", $("#bank").value); renderTransfers(); });
   $("#forget").addEventListener("click", () => {
-    ["tattico_squad", "tattico_bank", "tattico_ft", "tattico_team_link"].forEach(store.del);
+    ["tattico_squad", "tattico_bank", "tattico_ft"].forEach(store.del);
     squad = { ids: [], starters: null, captain: null, gw: null };
-    $("#load-msg").innerHTML = ""; $("#team-link").value = ""; $("#bank").value = 0; $("#ft").value = 1;
+    $("#load-msg").innerHTML = ""; $("#bank").value = 0; $("#ft").value = 1;
     manualInputs().forEach(el => el.value = ""); checkManual(); $("#result").hidden = true;
-    $("#sq-msg") && $("#sq-msg").remove(); onLink();
+    $("#sq-msg") && $("#sq-msg").remove();
   });
   $("#tr-more").addEventListener("click", () => { trLimit += 25; renderTransfers(); });
   seg($("#tr-pos"), v => { trPos = v; trLimit = 25; renderTransfers(); });
@@ -726,8 +705,6 @@ async function init(){
 
   renderFixtures(); renderTeams(); renderPlayers(); buildManual(); checkManual();
 
-  const link = store.get("tattico_team_link");
-  if (link) { $("#team-link").value = link; onLink(); }
   const b = store.get("tattico_bank"); if (b !== null) $("#bank").value = b;
   const f = store.get("tattico_ft"); if (f !== null) $("#ft").value = f;
   try { const s = JSON.parse(store.get("tattico_squad") || "null"); if (s && Array.isArray(s.ids)) squad = s; } catch {}
