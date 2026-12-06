@@ -146,18 +146,17 @@ input.good{border-color:var(--accent)}
       <div>
         <div class="card" id="load-card">
           <h2>1 · Your Tattico team</h2>
-          <p style="margin:0 0 8px">Tattico does not let other websites read your team, so you have to carry it over by hand. It takes about 30 seconds:</p>
           <ol class="steps">
             <li>On <a href="https://tattico.com" target="_blank" rel="noopener">tattico.com</a> open your team and go to the <b>Points</b> page.</li>
-            <li>Select everything on that page: <kbd>Ctrl</kbd>+<kbd>A</kbd> (Mac: <kbd>⌘</kbd>+<kbd>A</kbd>), then copy it: <kbd>Ctrl</kbd>+<kbd>C</kbd> (Mac: <kbd>⌘</kbd>+<kbd>C</kbd>).</li>
-            <li>Come back here and paste it into the box below: <kbd>Ctrl</kbd>+<kbd>V</kbd> (Mac: <kbd>⌘</kbd>+<kbd>V</kbd>).</li>
+            <li><b>Computer:</b> select everything with <kbd>Ctrl</kbd>+<kbd>A</kbd> (Mac: <kbd>⌘</kbd>+<kbd>A</kbd>) and copy with <kbd>Ctrl</kbd>+<kbd>C</kbd> (Mac: <kbd>⌘</kbd>+<kbd>C</kbd>).<br><b>Phone:</b> long-press any text on the page, tap <b>Select all</b>, then <b>Copy</b>.</li>
+            <li>Come back here and paste it into the box below (computer: <kbd>Ctrl</kbd>+<kbd>V</kbd> / <kbd>⌘</kbd>+<kbd>V</kbd>; phone: long-press the box → <b>Paste</b>), or tap the button.</li>
           </ol>
-          <div class="sub" style="margin:0 0 8px">No phone at hand for this? Skip it and add your 15 players by hand below.</div>
+          <button class="btn ghost" id="paste-btn" type="button" style="margin-bottom:8px">Paste from clipboard</button>
           <div id="step2">
             <textarea id="page-src" placeholder="Paste here — the whole text of your Points page"></textarea>
             <details class="help">
               <summary>Trouble copying?</summary>
-              <p><b>Phone</b>: on your Points page, long-press any text, choose <b>Select all</b>, then <b>Copy</b>. On iPhone, if “Select all” is missing, drag the selection handles to the very end.</p>
+              <p><b>iPhone</b>: if “Select all” is missing, long-press a word and drag the selection handles to the very end of the page.</p>
               <p><b>A player is wrong or missing</b>: the Points page shows only surnames. When two players at the same position share one, the page picks by ownership (copied from a computer it is exact, from a phone the more-owned player is assumed). Fix it in “enter your 15 players manually” below.</p>
               <p><b>Page source works too</b>: on the Points page press <kbd>Ctrl</kbd>+<kbd>U</kbd>, then copy and paste that — it identifies every player exactly.</p>
               <p>Your Points page is public and contains no password; this page reads it in your browser and sends it nowhere.</p>
@@ -681,6 +680,10 @@ async function init(){
     $("#tab-players").hidden = b.dataset.tab !== "players";
   }));
 
+  $("#paste-btn").addEventListener("click", async () => {
+    try { const t = await navigator.clipboard.readText(); $("#page-src").value = t; loadSource(t); }
+    catch { $("#load-msg").innerHTML = `<div class="err">Your browser did not allow reading the clipboard — long-press the box below and choose Paste.</div>`; }
+  });
   $("#page-src").addEventListener("input", e => loadSource(e.target.value));
   $("#manual-slots").addEventListener("change", onManual);
   $("#manual-slots").addEventListener("input", e => { if (labelToId[e.target.value] !== undefined) onManual(); else checkManual(); });
