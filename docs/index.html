@@ -148,7 +148,7 @@ input.good{border-color:var(--accent)}
           <h2>1 · Your Tattico team</h2>
           <ol class="steps">
             <li>On <a href="https://tattico.com" target="_blank" rel="noopener">tattico.com</a> open your team and go to the <b>Points</b> page.</li>
-            <li><b>Computer:</b> select everything with <kbd>Ctrl</kbd>+<kbd>A</kbd> (Mac: <kbd>⌘</kbd>+<kbd>A</kbd>) and copy with <kbd>Ctrl</kbd>+<kbd>C</kbd> (Mac: <kbd>⌘</kbd>+<kbd>C</kbd>).<br><b>Phone:</b> long-press any text on the page, tap <b>Select all</b>, then <b>Copy</b>.</li>
+            <li><b>Computer:</b> select everything with <kbd>Ctrl</kbd>+<kbd>A</kbd> (Mac: <kbd>⌘</kbd>+<kbd>A</kbd>) and copy with <kbd>Ctrl</kbd>+<kbd>C</kbd> (Mac: <kbd>⌘</kbd>+<kbd>C</kbd>).<br><b>Phone:</b> no need for the whole page — long-press the first player's name, drag the handle down to the last bench player and tap <b>Copy</b>. (Select all works too.)</li>
             <li>Come back here and paste it into the box below (computer: <kbd>Ctrl</kbd>+<kbd>V</kbd> / <kbd>⌘</kbd>+<kbd>V</kbd>; phone: long-press the box → <b>Paste</b>), or tap the button.</li>
           </ol>
           <button class="btn ghost" id="paste-btn" type="button" style="margin-bottom:8px">Paste from clipboard</button>
@@ -156,7 +156,7 @@ input.good{border-color:var(--accent)}
             <textarea id="page-src" placeholder="Paste here — the whole text of your Points page"></textarea>
             <details class="help">
               <summary>Trouble copying?</summary>
-              <p><b>iPhone</b>: if “Select all” is missing, long-press a word and drag the selection handles to the very end of the page.</p>
+              <p><b>Partial copy</b>: copying only the part from the first starter to the last bench player is enough. Positions of starters are then worked out from the names, so check the result.</p>
               <p><b>A player is wrong or missing</b>: the Points page shows only surnames. When two players at the same position share one, the page picks by ownership (copied from a computer it is exact, from a phone the more-owned player is assumed). Fix it in “enter your 15 players manually” below.</p>
               <p><b>Page source works too</b>: on the Points page press <kbd>Ctrl</kbd>+<kbd>U</kbd>, then copy and paste that — it identifies every player exactly.</p>
               <p>Your Points page is public and contains no password; this page reads it in your browser and sends it nowhere.</p>
@@ -515,13 +515,13 @@ function parseCopied(text){
   const L = text.replace(/\u00a0/g, " ").split(/\r?\n/).map(x => x.trim()).filter(Boolean);
   const k = L.findIndex((x, i) => /^GK \d+$/.test(x) && /^DEF \d+$/.test(L[i + 1] || "") &&
                                  /^MID \d+$/.test(L[i + 2] || "") && /^FWD \d+$/.test(L[i + 3] || ""));
-  if (k < 0) return null;
-  const order = [];
-  POS.forEach((p, j) => { for (let n = +L[k + j].split(" ")[1]; n > 0; n--) order.push(p); });
+  // Without the counts (only the team part was copied) starters' positions are guessed from the name.
+  const order = k < 0 ? null : [];
+  if (order) POS.forEach((p, j) => { for (let n = +L[k + j].split(" ")[1]; n > 0; n--) order.push(p); });
   const gw = (text.match(/GAMEWEEK (\d+) FIXTURES/i) || text.match(/Gameweek (\d+)/) || [])[1];
   const out = [];
   let bench = false, benchPos = null;
-  for (let i = k + 4; i < L.length && out.length < 15; i++) {
+  for (let i = k < 0 ? 0 : k + 4; i < L.length && out.length < 15; i++) {
     const x = L[i];
     if (x === "BENCH") { bench = true; continue; }
     if (/^GAMEWEEK \d+ FIXTURES$/i.test(x)) break;
@@ -529,8 +529,8 @@ function parseCopied(text){
     if (!/^-?\d+ pts$/.test(x) || i < 1) continue;
     const name = L[i - 1], mark = (L[i - 2] || "").match(/^i([CV]*)$/);
     const own = /^[\d.]+%$/.test(L[i + 1] || "") ? parseFloat(L[i + 1]) : null;
-    const pos = bench ? benchPos : order[out.length];
-    if (!pos) continue;
+    const pos = bench ? benchPos : order ? order[out.length] : null;
+    if (bench && !pos) continue;
     out.push({ name, pos, own, starter: !bench, cap: !!mark && mark[1].includes("C") });
   }
   return out.length >= 11 ? { rows: out, gw: gw ? +gw : null } : null;
@@ -540,16 +540,19 @@ function parseCopied(text){
 // copy came from a computer); without it the most-owned player is assumed.
 function matchCopied(rows){
   const used = new Set(), ids = [], unsure = [], unknown = [];
+  let minPos = 0; // starters come sorted GK, DEF, MID, FWD
   for (const r of rows) {
     const n = norm(r.name);
-    let c = P.filter(p => p.pos === r.pos && !used.has(p.id) && norm(lastWord(p.name)) === n);
-    if (!c.length) c = P.filter(p => p.pos === r.pos && !used.has(p.id) && norm(p.name).includes(n));
+    const ok = p => !used.has(p.id) && (r.pos ? p.pos === r.pos : POS.indexOf(p.pos) >= minPos);
+    let c = P.filter(p => ok(p) && norm(lastWord(p.name)) === n);
+    if (!c.length) c = P.filter(p => ok(p) && norm(p.name).includes(n));
     if (!c.length) { unknown.push(r.name); ids.push(null); continue; }
     if (r.own !== null) c.sort((a, b) => Math.abs((a.sel ?? 0) - r.own) - Math.abs((b.sel ?? 0) - r.own));
     else c.sort((a, b) => (b.sel ?? 0) - (a.sel ?? 0));
     if (c.length > 1 && (r.own === null || Math.abs((c[0].sel ?? 0) - r.own) === Math.abs((c[1].sel ?? 0) - r.own)))
       unsure.push(`${c[0].name} (${c[0].team})`);
     used.add(c[0].id); ids.push(c[0].id);
+    if (!r.pos) { minPos = POS.indexOf(c[0].pos); r.pos = c[0].pos; }
   }
   return { ids, unsure, unknown };
 }
