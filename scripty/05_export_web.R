@@ -76,7 +76,7 @@ out <- list(
     generated   = iso(Sys.time()),
     data_from   = iso(RAW$stazeno),
     last_gw     = D$akt_kolo,
-    running_gw  = if (is.na(D$bezici_kolo)) NULL else D$bezici_kolo,
+    running_gw  = D$bezici_kolo,   # NA -> null (NULL by se zapsalo jako {})
     next_gw     = D$pristi_kolo,
     deadline    = iso(D$uzaverka_pristi),
     horizon     = PAR$horizont,
@@ -89,7 +89,16 @@ out <- list(
     budget      = PAR$rozpocet,
     squad       = as.list(PAR$kadr),
     formations  = unname(split(as.matrix(FORMACE), seq_len(nrow(FORMACE)))),
-    warnings    = as.list(D$zpravy)
+    warnings    = as.list(D$zpravy),
+    diag        = list(
+      check_ok   = D$kontrola$sedi,
+      check_rows = D$kontrola$radku,
+      matched    = D$sparovano,
+      players    = nrow(D$db_hraci),
+      w_last     = round(D$w_minula, 4),
+      promoted   = as.list(D$novacci),
+      relegated  = as.list(D$sestupujici)
+    )
   ),
   players  = hraci,
   fixtures = zapasy,

@@ -117,6 +117,14 @@ tr.click{cursor:pointer}
 .filters{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:10px}
 .filters > *{flex:1 1 150px}
 .more{margin-top:10px}
+.about{max-width:780px}
+.about h2{margin-top:22px}
+.about h2:first-child{margin-top:0}
+.about p,.about ul{margin:0 0 10px}
+.about ul{padding-left:20px}
+.about li{margin:5px 0}
+.about dt{font-weight:600;margin-top:8px}
+.about dd{margin:0;color:var(--muted)}
 /* manual squad entry */
 details.manual{margin-top:16px;border-top:1px solid var(--line);padding-top:12px}
 details.manual > summary{cursor:pointer;color:var(--accent);font-weight:600}
@@ -138,6 +146,7 @@ input.good{border-color:var(--accent)}
   <nav class="tabs" role="tablist">
     <button role="tab" aria-selected="true" data-tab="team">My team</button>
     <button role="tab" aria-selected="false" data-tab="players">All players</button>
+    <button role="tab" aria-selected="false" data-tab="about">About the model</button>
   </nav>
 
   <!-- ======================= MY TEAM ======================= -->
@@ -235,6 +244,45 @@ input.good{border-color:var(--accent)}
       <div class="tw"><table id="pl-tbl"></table></div>
       <button class="btn ghost more" id="pl-more" hidden>Show more</button>
       <p class="sub" style="margin-top:10px"><b>GW <span class="gw-next"></span></b> = projected points next gameweek (already multiplied by chance of playing and number of matches). <b>Horizon</b> = weighted average per gameweek over GW <span class="hz"></span>. <b>Mins</b> = expected minutes per match. <b>Sel %</b> = share of Tattico managers who own the player.</p>
+    </div>
+  </section>
+  <!-- ======================= ABOUT THE MODEL ======================= -->
+  <section id="tab-about" hidden>
+    <div class="card about">
+      <h2>What this tool is</h2>
+      <p>It estimates how many points each player is likely to score in the coming gameweeks of Tattico Fantasy Serie A, then picks the starting eleven, bench and captain that maximise the total for your squad, and lists the transfers that raise it — within the rules of the game (2/5/5/3 squad, legal formations, at most 3 players from one club, captain scores double).</p>
+      <p>It is a decision aid, not an oracle. Treat the numbers as a starting point and override them whenever you know something the model doesn't.</p>
+
+      <h2>How a player's score is estimated</h2>
+      <ul>
+        <li><b>The player's own form</b> — this season's matches are broken into their components (start or substitute appearance, goals, assists, cards, missed and saved penalties), with older gameweeks counting less: a gameweek from 4 gameweeks ago counts half as much as the latest one.</li>
+        <li><b>The opponents</b> — goals, assists and missed penalties are scaled by how many goals the player's team is expected to score, saved penalties by how many it is expected to concede. Clean-sheet and team-win points are team events and come from the team model, weighted by how often the player plays 45+ minutes (clean sheet) or appears at all (win).</li>
+        <li><b>Availability</b> — injured and suspended players count as zero. Where Tattico gives a return date, the player counts again from the first gameweek whose deadline falls on or after that date. A suspension-risk flag does not lower the projection.</li>
+        <li><b>Fixture count</b> — a team with two matches in a gameweek scores twice, a team with none scores zero.</li>
+      </ul>
+      <p>Form is blended with last season (2025/26): the prior counts like 8 matches for a player with no appearances yet, like 2.6 after ten, and disappears after 19. Tattico did not exist last season, so those points are reconstructed from match data under Tattico's scoring rules, and players are matched by name and club. Players without a matched history are pulled toward the average of their position.</p>
+
+      <h2>Team strength and expected goals</h2>
+      <p>A weighted Poisson model of results separates each club's attack from its defence and includes home advantage. Older matches count less (half weight after 90 days), and last season's matches fade out completely by gameweek 19. The model gives the expected goals for and against in every upcoming match — the numbers in the fixtures and team panels — and from them the win/draw/loss and clean-sheet chances.</p>
+      <p>Promoted teams have no top-flight record from last season, and nothing says which relegated side each one resembles, so they inherit the average of the relegated teams: every last-season match of a relegated team is shared equally among the promoted ones. Their own results gradually take over.</p>
+
+      <h2>Next gameweek vs. horizon</h2>
+      <p><b>GW <span class="gw-next"></span></b> is the projection for the next gameweek only — this is what picks your XI, bench order and captain. <b>Horizon</b> is the weighted average per gameweek over GW <span class="hz"></span>, each gameweek counting 0.6× as much as the one before, so a good run of fixtures beats one easy match.</p>
+
+      <h2>How transfers are ranked</h2>
+      <p>For legal one-for-one swaps the best XI with captain is recomputed with the incoming player instead of the outgoing one, and the difference is converted to points over the whole horizon. That makes it comparable with the one-off −<span class="hit"></span> for an extra transfer, shown in the After −<span class="hit"></span> column. The gain for the next gameweek alone is shown for information. For each player you could sell, the 25 best replacements by horizon are checked, and only players available for the next gameweek are suggested.</p>
+
+      <h2>What it deliberately ignores</h2>
+      <ul>
+        <li><b>Chips</b> and other one-off boosts.</li>
+        <li><b>Multi-week transfer plans</b> — suggestions are single swaps, not a plan that saves free transfers or combines two moves.</li>
+        <li><b>Transfers after the last deadline</b> — a pasted Points page shows your squad for that gameweek; change those players manually.</li>
+        <li>Automatic substitutions, rotation, new managers and press-conference news beyond Tattico's injury and suspension information.</li>
+      </ul>
+      <p>The settings that control how fast old form is forgotten, how quickly last season stops mattering and how fast the horizon decays are educated guesses, not calibrated values. Treat differences of a tenth of a point as noise.</p>
+
+      <h2>Diagnostics</h2>
+      <dl id="diag"></dl>
     </div>
   </section>
 </div>
@@ -635,6 +683,19 @@ function renderPlayers(){
   $("#pl-more").textContent = `Show more (${list.length - plLimit} left)`;
 }
 
+/* ---------- about tab ---------- */
+function renderDiag(){
+  const d = M.diag, rows = [
+    ["Data", `Last completed gameweek: GW ${M.last_gw}${M.running_gw ? `; GW ${M.running_gw} is in progress` : ""}. Downloaded ${fmtTime(M.data_from)}. Updated automatically once a day (scheduled for 05:00 UTC, often runs hours later).`]];
+  if (d) {
+    rows.push(["Point breakdown check", `${d.check_ok} of ${d.check_rows} player-matches match Tattico's own points exactly. Mismatches: ${d.check_rows - d.check_ok}.`],
+              ["Players matched to last season", `${d.matched} of ${d.players}.`],
+              ["Last season's weight", `In the team model now: ${d.w_last.toFixed(3)} (zero from GW 19).`]);
+    if (d.promoted.length) rows.push(["Promoted teams", `${d.promoted.join(", ")} inherit the average of ${d.relegated.join(", ")}.`]);
+  }
+  $("#diag").innerHTML = rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("");
+}
+
 /* ---------- wiring ---------- */
 function seg(el, cb){
   el.addEventListener("click", e => {
@@ -681,6 +742,7 @@ async function init(){
     document.querySelectorAll(".tabs button").forEach(x => x.setAttribute("aria-selected", x === b));
     $("#tab-team").hidden = b.dataset.tab !== "team";
     $("#tab-players").hidden = b.dataset.tab !== "players";
+    $("#tab-about").hidden = b.dataset.tab !== "about";
   }));
 
   $("#paste-btn").addEventListener("click", async () => {
@@ -709,7 +771,7 @@ async function init(){
   ["#pl-q", "#pl-pos", "#pl-team", "#pl-max"].forEach(s => $(s).addEventListener("input", () => { plLimit = 100; renderPlayers(); }));
   $("#pl-more").addEventListener("click", () => { plLimit += 100; renderPlayers(); });
 
-  renderFixtures(); renderTeams(); renderPlayers(); buildManual(); checkManual();
+  renderFixtures(); renderTeams(); renderPlayers(); renderDiag(); buildManual(); checkManual();
 
   const b = store.get("tattico_bank"); if (b !== null) $("#bank").value = b;
   const f = store.get("tattico_ft"); if (f !== null) $("#ft").value = f;
